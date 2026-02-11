@@ -1,0 +1,36 @@
+# Maestro root .gitignore
+
+# Rust/Cargo
+/target/
+**/target/
+**/*.rmeta
+**/*.rs.bk
+cargo.lock
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editors/IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment, logs, and local files
+.env
+.env.*
+*.log
+
+# Misc
+node_modules/
+dist/
+
+# Ignore build and IDE specific files
+*.iml
+
+# Ignore test artifacts
+coverage/
+
+# Keep this file committed; customize as needed

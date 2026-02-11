@@ -1,0 +1,14 @@
+[package]
+name = "maestroctl"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Maestro Contributors"]
+description = "CLI tool for Maestro LLM control plane"
+repository = "https://github.com/yourusername/maestro"
+keywords = ["llm", "cli", "validation"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+clap = { version = "4.5.57", features = ["derive"] }
+maestro-core = { path = "../maestro-core" }

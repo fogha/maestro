@@ -1,0 +1,15 @@
+[package]
+name = "maestro-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Maestro Contributors"]
+description = "Core types and configuration for Maestro LLM control plane"
+repository = "https://github.com/yourusername/maestro"
+keywords = ["llm", "inference", "orchestration", "local"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+thiserror = "2.0.18"
+toml = "0.9.11"

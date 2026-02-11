@@ -1,0 +1,9 @@
+[workspace]
+members = [
+  "crates/maestro-core",
+  "crates/maestrod",
+  "crates/maestroctl"
+]
+resolver = "2"
+
+[workspace.dependencies]

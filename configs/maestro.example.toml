@@ -1,0 +1,21 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[engine]
+kind = "ollama"
+base_url = "http://localhost:11434"
+model = "llama3.2:3b"
+
+[limits]
+max_prompt_chars = 12000
+default_max_new_tokens = 256
+max_new_tokens_hard = 1024
+
+[scheduler]
+max_active_streams = 1
+max_queue = 16
+
+[planner]
+safe_mode_swap_trend = "rising"
+safe_mode_mem_available_mb = 1500
