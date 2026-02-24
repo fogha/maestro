@@ -1,54 +1,31 @@
-use axum::{routing::get, Json, Router};
+mod handlers;
+mod state;
+
+use axum::{
+    routing::{get, post},
+    Router,
+};
 use clap::Parser;
-use maestro_core::{Config, VERSION};
-use serde_json::{json, Value};
-use std::path::PathBuf;
-use std::sync::Arc;
+use maestro_core::Config;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::Semaphore;
 use tracing::info;
+
+use crate::handlers::{chat, health};
+use crate::state::AppState;
 
 #[derive(Parser)]
 #[command(name = "maestrod")]
 #[command(about = "Maestro LLM control plane daemon")]
 #[command(version)]
-
 struct Cli {
     /// Path to the config file
     #[arg(short, long)]
     config: PathBuf,
 }
 
-struct AppState {
-    config: Config,
-}
-
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
-}
-
-async fn version() -> Json<Value> {
-    Json(json!({
-        "version": VERSION,
-        "name": "maestrod"
-    }))
-}
-
-async fn status(state: axum::extract::State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({
-        "status": "running",
-        "engine": {
-            "kind": state.config.engine.kind,
-            "model": state.config.engine.model
-        },
-        "scheduler": {
-            "max_active_streams": state.config.scheduler.max_active_streams,
-            "max_queue": state.config.scheduler.max_queue
-        }
-    }))
-}
-
 #[tokio::main]
 async fn main() {
-    // Initialize tracing
     tracing_subscriber::fmt::init();
 
     let cli = Cli::parse();
@@ -74,12 +51,14 @@ async fn main() {
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let state = Arc::new(AppState {
         config: config.clone(),
+        semaphore: Arc::new(Semaphore::new(config.scheduler.max_active_streams)),
     });
 
     let app = Router::new()
-        .route("/health", get(health))
-        .route("/version", get(version))
-        .route("/status", get(status))
+        .route("/health", get(health::health))
+        .route("/version", get(health::version))
+        .route("/status", get(health::status))
+        .route("/v1/chat/completions", post(chat::chat_completions))
         .with_state(state);
 
     info!("Starting maestrod on {}", addr);
