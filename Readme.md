@@ -304,29 +304,58 @@ Typical metrics (names may evolve):
 
 ## Development workflow
 
-### Build
+### Quick commands
+
+We provide a `Makefile` with common development tasks:
 
 ```bash
+# Run all checks (format, clippy, tests)
+make all
+
+# Format code
+make fmt
+
+# Run clippy with warnings as errors
+make clippy
+
+# Run tests
+make test
+
+# Build all crates
+make build
+
+# Pre-commit checks (format + clippy + tests)
+make pre-commit
+
+# Full CI check (includes format verification and unwrap checking)
+make ci
+```
+
+### Code standards
+
+**See [BEST_PRACTICES.md](BEST_PRACTICES.md)** for detailed coding standards including:
+
+- **Unwrap discipline**: No `.unwrap()` in production code (use `.expect()` with messages or `?`)
+- **Error handling**: `thiserror` for libraries, `anyhow` for applications
+- **Clippy compliance**: Code must pass `cargo clippy -- -D warnings`
+- **Zero-cost abstractions**: Prefer iterators and closures over manual loops
+- **No unsafe code** (currently zero unsafe blocks in codebase)
+
+### Manual commands
+
+```bash
+# Build
 cargo build
-```
 
-### Test
-
-```bash
+# Test
 cargo test
-```
 
-### Format & lint
-
-```bash
+# Format & lint
 cargo fmt
-cargo clippy
-```
+cargo clippy -- -D warnings
 
-### Smoke test
-
-```bash
-./scripts/test_smoke.sh
+# Check for unwraps in production code
+make check-unwraps
 ```
 
 ---

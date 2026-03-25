@@ -1,4 +1,6 @@
 # Maestro root .gitignore
+.cursor/
+.serena/
 
 # Rust/Cargo
 /target/

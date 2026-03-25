@@ -11,5 +11,19 @@ categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0.18"
 toml = "0.9.11"
+futures-core = "0.3"
+futures-util = "0.3"
+tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+tokio-util = { version = "0.7", features = ["codec", "io"] }
+async-stream = "0.3"
+reqwest = { version = "0.12", features = ["json", "stream"] }
+parking_lot = "0.12"
+chrono = { version = "0.4", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+futures-util = "0.3"
+axum = "0.8"

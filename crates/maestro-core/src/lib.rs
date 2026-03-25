@@ -1,7 +1,20 @@
+//! `maestro-core` — shared types, configuration, and domain logic for Maestro.
+//!
+//! This crate is engine-agnostic and HTTP-framework-agnostic; it is consumed
+//! by `maestrod` (the daemon) and `maestroctl` (the CLI).
+
+pub mod engine;
+pub mod errors;
+pub mod metrics;
+pub mod planner;
+pub mod resource;
+pub mod trace;
+
 use serde::Deserialize;
 use std::path::Path;
 use thiserror::Error;
 
+/// Errors that can occur while loading or validating a config file.
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("failed to read config file: {0}")]
@@ -12,75 +25,108 @@ pub enum ConfigError {
     Validation(String),
 }
 
+/// Top-level daemon configuration, loaded from a TOML file.
 #[derive(Debug, Deserialize, Clone)]
 pub struct Config {
     pub server: ServerConfig,
     pub engine: EngineConfig,
     pub limits: LimitsConfig,
     pub scheduler: SchedulerConfig,
+    /// Optional: override planner thresholds (safe mode, heavy-request cutoff).
     #[serde(default)]
     pub planner: Option<PlannerConfig>,
+    /// Optional: override resource-monitor thresholds (yellow/red pressure).
+    #[serde(default)]
+    pub resource: Option<ResourceConfig>,
 }
 
+/// `[server]` — HTTP bind address.
 #[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u32,
 }
 
+/// `[engine]` — which LLM backend to use and how to reach it.
 #[derive(Debug, Deserialize, Clone)]
 pub struct EngineConfig {
+    /// Backend identifier: `"ollama"`, `"fake"`, or a planned engine name.
     pub kind: String,
     pub base_url: String,
     pub model: String,
+    /// Per-request timeout for the engine HTTP call (default 30 000 ms).
+    pub timeout_ms: Option<u64>,
 }
 
+/// `[limits]` — request size and token-generation caps.
 #[derive(Debug, Deserialize, Clone)]
 pub struct LimitsConfig {
     pub max_prompt_chars: usize,
     pub default_max_new_tokens: usize,
+    /// Absolute ceiling: even explicit user requests are clamped to this.
     pub max_new_tokens_hard: usize,
 }
 
+/// `[scheduler]` — concurrency and queue sizing.
 #[derive(Debug, Deserialize, Clone)]
 pub struct SchedulerConfig {
     pub max_active_streams: usize,
+    /// 0 = no queuing: reject immediately when all stream slots are busy.
     pub max_queue: usize,
 }
 
+/// `[planner]` — optional overrides for the planner's decision thresholds.
 #[derive(Debug, Deserialize, Clone)]
 pub struct PlannerConfig {
-    pub safe_mode_swap_trend: Option<String>,
     pub safe_mode_mem_available_mb: Option<usize>,
+    pub safe_mode_token_clamp_factor: Option<f64>,
+    pub heavy_request_prompt_chars: Option<usize>,
+}
+
+/// `[resource]` — optional overrides for the resource-monitor pressure bands.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ResourceConfig {
+    pub yellow_mem_available_mb: Option<u64>,
+    pub red_mem_available_mb: Option<u64>,
+    pub swap_rising_threshold_mb: Option<i64>,
 }
 
 impl Config {
-    /// Load config from a TOML file
+    /// Load config from a TOML file.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let content = std::fs::read_to_string(path)?;
         let config: Config = toml::from_str(&content)?;
         Ok(config)
     }
 
-    /// Validate the config and return a list of errors (empty if valid)
+    /// Validate the config and return a list of errors (empty if valid).
     pub fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
 
-        // Server validation
         if self.server.host.is_empty() {
             errors.push("server.host cannot be empty".to_string());
         }
-        // port must be within 1..=65535
         if self.server.port == 0 || self.server.port > 65535 {
             errors.push("server.port must be between 1 and 65535".to_string());
         }
 
-        // Engine validation
-        let valid_engines = ["ollama", "llama_cpp", "vllm", "lazy"];
-        if !valid_engines.contains(&self.engine.kind.as_str()) {
+        let implemented_engines = ["ollama", "fake"];
+        let planned_engines = ["llama_cpp", "vllm", "lazy"];
+        let all_engines: Vec<&str> = implemented_engines
+            .iter()
+            .chain(planned_engines.iter())
+            .copied()
+            .collect();
+        if !all_engines.contains(&self.engine.kind.as_str()) {
             errors.push(format!(
                 "engine.kind '{}' is not valid. Must be one of: {:?}",
-                self.engine.kind, valid_engines
+                self.engine.kind, all_engines
+            ));
+        }
+        if planned_engines.contains(&self.engine.kind.as_str()) {
+            errors.push(format!(
+                "engine.kind '{}' is recognized but not yet implemented. Use 'ollama' or 'fake'",
+                self.engine.kind,
             ));
         }
         if self.engine.base_url.is_empty() {
@@ -90,7 +136,6 @@ impl Config {
             errors.push("engine.model cannot be empty".to_string());
         }
 
-        // Limits validation
         if self.limits.max_prompt_chars == 0 {
             errors.push("limits.max_prompt_chars must be > 0".to_string());
         }
@@ -107,12 +152,8 @@ impl Config {
             );
         }
 
-        // Scheduler validation
         if self.scheduler.max_active_streams == 0 {
             errors.push("scheduler.max_active_streams must be > 0".to_string());
-        }
-        if self.scheduler.max_queue == 0 {
-            errors.push("scheduler.max_queue must be > 0".to_string());
         }
 
         errors
