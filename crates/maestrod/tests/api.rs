@@ -2,12 +2,15 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use maestro_core::{
     Config, EngineConfig, LimitsConfig, SchedulerConfig, ServerConfig,
+    engine::registry::EngineRegistry,
     engine::{
         BoxStream, ChatRequest, Engine, EngineCapabilities, EngineError, EngineErrorCode,
         StreamEvent,
     },
     metrics::Metrics,
+    model_store::{ModelStore, ResidencyConfig},
     planner::{Planner, PlannerThresholds},
+    priority::PriorityQueue,
     resource::{PressureLevel, ResourceSnapshot},
     trace::TraceStore,
 };
@@ -43,6 +46,9 @@ fn test_config() -> Config {
         },
         planner: None,
         resource: None,
+        residency: None,
+        engines: vec![],
+        routing: vec![],
     }
 }
 
@@ -56,15 +62,27 @@ fn healthy_snapshot() -> ResourceSnapshot {
     }
 }
 
+fn test_registry(engine: Arc<dyn Engine>) -> Arc<EngineRegistry> {
+    Arc::new(
+        EngineRegistry::builder("fake")
+            .register("fake", engine)
+            .build(),
+    )
+}
+
 fn test_state_with_engine(engine: Arc<dyn Engine>) -> Arc<AppState> {
     let config = test_config();
+    let registry = test_registry(engine.clone());
     Arc::new(AppState {
         semaphore: Arc::new(Semaphore::new(config.scheduler.max_active_streams)),
+        priority_queue: Arc::new(PriorityQueue::new(config.scheduler.max_queue)),
         config,
         engine,
+        engine_registry: registry,
         metrics: Arc::new(Metrics::new()),
         trace_store: Arc::new(TraceStore::new(128)),
         planner: Arc::new(Planner::new(PlannerThresholds::default())),
+        model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(healthy_snapshot())),
     })
 }
@@ -82,6 +100,9 @@ impl Engine for UnavailableEngine {
             streaming: true,
             cooperative_cancel: false,
             model_mgmt: false,
+            supports_beneficial_parallelism: false,
+            supports_cross_model_concurrency: false,
+            reports_loaded_models: false,
         }
     }
 
@@ -105,6 +126,9 @@ impl Engine for NoCoopCancelEngine {
             streaming: true,
             cooperative_cancel: false,
             model_mgmt: false,
+            supports_beneficial_parallelism: false,
+            supports_cross_model_concurrency: false,
+            reports_loaded_models: false,
         }
     }
 
@@ -128,6 +152,9 @@ impl Engine for TimeoutAfterOneEngine {
             streaming: true,
             cooperative_cancel: false,
             model_mgmt: false,
+            supports_beneficial_parallelism: false,
+            supports_cross_model_concurrency: false,
+            reports_loaded_models: false,
         }
     }
 
@@ -208,15 +235,11 @@ async fn status_returns_pressure_and_scheduler_info() {
 
     let json = body_json(resp).await;
     assert_eq!(json["status"], "running");
-    assert_eq!(json["engine"]["kind"], "fake");
-    assert_eq!(json["engine"]["model"], "test-model");
+    assert!(json["engines"].is_array());
+    assert!(!json["engines"].as_array().unwrap().is_empty());
     assert!(json["pressure"]["level"].is_string());
     assert_eq!(json["scheduler"]["max_active_streams"], 2);
-    assert!(
-        json["engine"]["capabilities"]["streaming"]
-            .as_bool()
-            .unwrap()
-    );
+    assert_eq!(json["default_model"], "test-model");
 }
 
 // ── Metrics endpoint ──────────────────────────────────────────────────
@@ -350,13 +373,18 @@ async fn chat_prompt_too_large_returns_400() {
 async fn chat_over_max_streams_returns_429() {
     let mut config = test_config();
     config.scheduler.max_queue = 0;
+    let fake: Arc<dyn Engine> = Arc::new(maestro_core::engine::fake::FakeEngine::new());
+    let registry = test_registry(fake.clone());
     let state = Arc::new(AppState {
         semaphore: Arc::new(Semaphore::new(1)),
+        priority_queue: Arc::new(PriorityQueue::new(0)),
         config,
-        engine: Arc::new(maestro_core::engine::fake::FakeEngine::new()),
+        engine: fake,
+        engine_registry: registry,
         metrics: Arc::new(Metrics::new()),
         trace_store: Arc::new(TraceStore::new(128)),
         planner: Arc::new(Planner::new(PlannerThresholds::default())),
+        model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(healthy_snapshot())),
     });
 
@@ -554,6 +582,7 @@ async fn engine_stream_chain_works() {
             content: "hello".to_string(),
         }],
         max_new_tokens: Some(3),
+        sampling: Default::default(),
     };
 
     let mut s = engine.chat_stream(req, cancel);
@@ -657,16 +686,21 @@ fn pressure_snapshot() -> ResourceSnapshot {
 
 fn test_state_with_snapshot(snapshot: ResourceSnapshot) -> Arc<AppState> {
     let config = test_config();
+    let fake: Arc<dyn Engine> = Arc::new(maestro_core::engine::fake::FakeEngine::new());
+    let registry = test_registry(fake.clone());
     Arc::new(AppState {
         semaphore: Arc::new(Semaphore::new(config.scheduler.max_active_streams)),
+        priority_queue: Arc::new(PriorityQueue::new(config.scheduler.max_queue)),
         config,
-        engine: Arc::new(maestro_core::engine::fake::FakeEngine::new()),
+        engine: fake,
+        engine_registry: registry,
         metrics: Arc::new(Metrics::new()),
         trace_store: Arc::new(TraceStore::new(128)),
         planner: Arc::new(Planner::new(PlannerThresholds {
             heavy_request_prompt_chars: 50,
             ..PlannerThresholds::default()
         })),
+        model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(snapshot)),
     })
 }
@@ -793,13 +827,18 @@ async fn chat_queue_depth_tracks_waiting_requests() {
     let mut config = test_config();
     config.scheduler.max_active_streams = 1;
     config.scheduler.max_queue = 2;
+    let fake: Arc<dyn Engine> = Arc::new(maestro_core::engine::fake::FakeEngine::new());
+    let registry = test_registry(fake.clone());
     let state = Arc::new(AppState {
         semaphore: Arc::new(Semaphore::new(1)),
+        priority_queue: Arc::new(PriorityQueue::new(2)),
         config,
-        engine: Arc::new(maestro_core::engine::fake::FakeEngine::new()),
+        engine: fake,
+        engine_registry: registry,
         metrics: Arc::new(Metrics::new()),
         trace_store: Arc::new(TraceStore::new(128)),
         planner: Arc::new(Planner::new(PlannerThresholds::default())),
+        model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(healthy_snapshot())),
     });
 
@@ -824,11 +863,17 @@ async fn chat_queue_depth_tracks_waiting_requests() {
         "queue_depth should be positive while request is waiting, got {depth}"
     );
 
+    // Dispatch from priority queue and release semaphore permit
+    state.priority_queue.dispatch_next();
     drop(_permit);
 
     let resp = queued_handle.await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(metrics.queue_depth.get(), 0, "queue_depth should return to 0 after dequeue");
+    assert_eq!(
+        metrics.queue_depth.get(),
+        0,
+        "queue_depth should return to 0 after dequeue"
+    );
 }
 
 #[tokio::test]
@@ -873,4 +918,404 @@ async fn chat_engine_no_cooperative_cancel_reason_code() {
             .any(|r| r.as_str() == "ENGINE_NO_HARD_CANCEL"),
         "trace should include ENGINE_NO_HARD_CANCEL reason code"
     );
+}
+
+// ── OpenAI API compatibility ───────────────────────────────────────────
+
+#[tokio::test]
+async fn chat_max_tokens_accepted_as_alias() {
+    let state = test_state();
+    let trace_store = state.trace_store.clone();
+
+    let app = build_router(state);
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 5
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let trace_id = resp
+        .headers()
+        .get("x-maestro-trace-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let _body = body_string(resp).await;
+
+    let trace = trace_store.get(&trace_id).expect("trace should exist");
+    assert_eq!(
+        trace.request.requested_max_new_tokens,
+        Some(5),
+        "max_tokens should be used when max_new_tokens is absent"
+    );
+}
+
+#[tokio::test]
+async fn chat_max_tokens_preferred_over_max_new_tokens() {
+    let state = test_state();
+    let trace_store = state.trace_store.clone();
+
+    let app = build_router(state);
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 7,
+        "max_new_tokens": 3
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let trace_id = resp
+        .headers()
+        .get("x-maestro-trace-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let _body = body_string(resp).await;
+
+    let trace = trace_store.get(&trace_id).expect("trace should exist");
+    assert_eq!(
+        trace.request.requested_max_new_tokens,
+        Some(7),
+        "max_tokens takes precedence over max_new_tokens"
+    );
+}
+
+#[tokio::test]
+async fn chat_temperature_and_top_p_accepted() {
+    let app = build_router(test_state());
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 3,
+        "temperature": 0.7,
+        "top_p": 0.9
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body = body_string(resp).await;
+    assert!(
+        body.contains("[DONE]"),
+        "stream should complete normally with sampling params"
+    );
+}
+
+#[tokio::test]
+async fn chat_stop_sequences_accepted() {
+    let app = build_router(test_state());
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 3,
+        "stop": ["\n", "END"]
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body = body_string(resp).await;
+    assert!(
+        body.contains("[DONE]"),
+        "stream should complete normally with stop sequences"
+    );
+}
+
+#[tokio::test]
+async fn chat_standard_openai_body_works_unchanged() {
+    let app = build_router(test_state());
+    let req = chat_request(serde_json::json!({
+        "model": "test-model",
+        "messages": [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": "hello"}
+        ],
+        "max_tokens": 4,
+        "temperature": 0.8,
+        "top_p": 0.95,
+        "stream": true
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-type").unwrap(),
+        "text/event-stream"
+    );
+
+    let body = body_string(resp).await;
+    let data_lines: Vec<&str> = body.lines().filter(|l| l.starts_with("data:")).collect();
+    assert!(
+        data_lines.len() >= 2,
+        "expected at least 2 data lines, got {}",
+        data_lines.len()
+    );
+    let last = data_lines
+        .last()
+        .unwrap()
+        .strip_prefix("data:")
+        .unwrap()
+        .trim();
+    assert_eq!(last, "[DONE]");
+}
+
+// ── Priority scheduling ────────────────────────────────────────────────
+
+#[tokio::test]
+async fn chat_priority_header_reflected_in_response() {
+    let app = build_router(test_state());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .header("x-maestro-priority", "critical")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 2
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let priority = resp
+        .headers()
+        .get("x-maestro-priority")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(priority, "critical");
+}
+
+#[tokio::test]
+async fn chat_auto_priority_classification() {
+    let state = test_state();
+    let trace_store = state.trace_store.clone();
+
+    let app = build_router(state);
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 2
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let priority = resp
+        .headers()
+        .get("x-maestro-priority")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        priority, "high",
+        "short prompt should auto-classify as high"
+    );
+
+    let trace_id = resp
+        .headers()
+        .get("x-maestro-trace-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let _body = body_string(resp).await;
+
+    let trace = trace_store.get(&trace_id).expect("trace should exist");
+    assert_eq!(
+        trace.plan.priority.to_string(),
+        "high",
+        "trace should record auto-classified priority"
+    );
+}
+
+#[tokio::test]
+async fn chat_priority_metric_incremented() {
+    let state = test_state();
+    let metrics = state.metrics.clone();
+
+    let app = build_router(state);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .header("x-maestro-priority", "high")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 2
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    let _body = body_string(resp).await;
+
+    let rendered = metrics.render();
+    assert!(
+        rendered.contains("maestro_priority_dispatches_total"),
+        "should render priority dispatches metric"
+    );
+}
+
+// ── Model Residency ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn status_includes_models_section() {
+    let state = test_state();
+    let app = build_router(state);
+
+    let req = Request::builder()
+        .uri("/status")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let json = body_json(resp).await;
+
+    assert!(
+        json["models"].is_object(),
+        "status should contain models section"
+    );
+    assert!(json["models"]["hot_count"].is_number());
+    assert!(json["models"]["resident_size_mb"].is_number());
+    assert!(json["models"]["max_resident_models"].is_number());
+    assert!(json["models"]["max_resident_mb"].is_number());
+}
+
+#[tokio::test]
+async fn chat_model_state_header_present() {
+    let state = test_state();
+    let app = build_router(state);
+
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 2
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    let model_state = resp
+        .headers()
+        .get("x-maestro-model-state")
+        .expect("x-maestro-model-state header should be present")
+        .to_str()
+        .unwrap();
+    assert!(
+        model_state == "hot" || model_state == "cold_start",
+        "unexpected model state: {model_state}"
+    );
+}
+
+#[tokio::test]
+async fn chat_cold_start_increments_metric() {
+    let state = test_state();
+    let metrics = state.metrics.clone();
+
+    let app = build_router(state);
+    let req = chat_request(serde_json::json!({
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 2
+    }));
+
+    let resp = app.oneshot(req).await.unwrap();
+    let _body = body_string(resp).await;
+
+    assert!(
+        metrics.model_cold_starts_total.get() > 0,
+        "first request to unknown model should record cold start"
+    );
+}
+
+#[tokio::test]
+async fn metrics_contain_residency_counters() {
+    let state = test_state();
+    let app = build_router(state);
+
+    let req = Request::builder()
+        .uri("/metrics")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body = body_string(resp).await;
+
+    assert!(body.contains("maestro_model_cold_starts_total"));
+    assert!(body.contains("maestro_models_resident"));
+}
+
+// ── Engine Registry ───────────────────────────────────────────────────
+
+#[tokio::test]
+async fn status_lists_engines_and_routing() {
+    let state = test_state();
+    let app = build_router(state);
+
+    let req = Request::builder()
+        .uri("/status")
+        .body(axum::body::Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    let json = body_json(resp).await;
+
+    let engines = json["engines"].as_array().expect("engines should be array");
+    assert!(!engines.is_empty(), "at least one engine registered");
+
+    let default_count = engines
+        .iter()
+        .filter(|e| e["default"].as_bool() == Some(true))
+        .count();
+    assert_eq!(default_count, 1, "exactly one default engine");
+
+    assert!(json["routing"].is_array(), "routing should be an array");
+    assert!(
+        json["default_model"].is_string(),
+        "default_model should be present"
+    );
+}
+
+#[tokio::test]
+async fn status_engines_have_capabilities() {
+    let state = test_state();
+    let app = build_router(state);
+
+    let req = Request::builder()
+        .uri("/status")
+        .body(axum::body::Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    let json = body_json(resp).await;
+
+    let engines = json["engines"].as_array().unwrap();
+    for engine in engines {
+        assert!(engine["name"].is_string());
+        assert!(engine["capabilities"]["streaming"].is_boolean());
+        assert!(engine["capabilities"]["model_mgmt"].is_boolean());
+    }
+}
+
+// ── /v1/models endpoint ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn v1_models_returns_openai_list_format() {
+    let state = test_state();
+    let app = build_router(state);
+
+    let req = Request::builder()
+        .uri("/v1/models")
+        .body(axum::body::Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let json = body_json(resp).await;
+    assert_eq!(json["object"], "list");
+    assert!(json["data"].is_array());
 }

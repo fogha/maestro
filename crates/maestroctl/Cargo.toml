@@ -5,10 +5,13 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Maestro Contributors"]
 description = "CLI tool for Maestro LLM control plane"
-repository = "https://github.com/yourusername/maestro"
+repository = "https://github.com/fogha/maestro"
 keywords = ["llm", "cli", "validation"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-clap = { version = "4.5.57", features = ["derive"] }
+clap = { version = "4.5.57", features = ["derive", "env"] }
 maestro-core = { path = "../maestro-core" }
+reqwest = { version = "0.12", features = ["json"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

@@ -18,11 +18,12 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use maestro_core::engine::{
-    BoxStream, ChatMessage, ChatRequest, EngineErrorCode, StreamEvent,
+    BoxStream, ChatMessage, ChatRequest, EngineErrorCode, SamplingParams, StreamEvent,
 };
 use maestro_core::errors::{ErrorCode, MaestroError};
 use maestro_core::metrics::Metrics;
 use maestro_core::planner::PlannerInput;
+use maestro_core::priority::{self, PriorityTier};
 use maestro_core::trace::{
     CancelOutcome, ExecutionPlan, ReasonCode, RequestOutcome, RequestSummary, TraceRecord,
     TraceTiming,
@@ -42,8 +43,30 @@ use crate::state::AppState;
 pub struct ChatCompletionsRequest {
     pub model: Option<String>,
     pub messages: Vec<ChatMessageReq>,
+    /// Maestro-native field name.
     pub max_new_tokens: Option<usize>,
+    /// OpenAI-compatible alias for `max_new_tokens`.
+    pub max_tokens: Option<usize>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub stop: Option<Vec<String>>,
     pub stream: Option<bool>,
+}
+
+impl ChatCompletionsRequest {
+    /// Resolve the effective max tokens from either the OpenAI `max_tokens`
+    /// field or the Maestro-native `max_new_tokens` field.
+    pub fn effective_max_tokens(&self) -> Option<usize> {
+        self.max_tokens.or(self.max_new_tokens)
+    }
+
+    pub fn sampling_params(&self) -> SamplingParams {
+        SamplingParams {
+            temperature: self.temperature,
+            top_p: self.top_p,
+            stop: self.stop.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,27 +103,87 @@ pub async fn chat_completions(
 
     // ── 2. Plan ─────────────────────────────────────────────────────
 
+    let effective_max = req.effective_max_tokens();
+
     let snapshot = state.resource_snapshot.read().clone();
     let plan = state.planner.plan(
         &PlannerInput {
             prompt_chars: prompt.len(),
-            requested_max_new_tokens: req.max_new_tokens,
+            requested_max_new_tokens: effective_max,
             engine_preference: req.model.clone(),
+            model_state: {
+                let m = req.model.as_deref().unwrap_or(&state.config.engine.model);
+                Some(state.model_store.get_state(m))
+            },
         },
         &snapshot,
         &state.config.limits,
         &state.config.engine.model,
     );
 
+    let priority = headers
+        .get("x-maestro-priority")
+        .and_then(|v| v.to_str().ok())
+        .and_then(PriorityTier::from_header)
+        .unwrap_or_else(|| priority::auto_classify(prompt.len()));
+
+    let mut plan = plan;
+    plan.priority = priority;
+
+    state
+        .metrics
+        .priority_dispatches_total
+        .inc(priority.to_string().as_str());
+
+    let model_name = req.model.as_deref().unwrap_or(&state.config.engine.model);
+    let was_cold = state.model_store.is_cold(model_name);
+    if was_cold {
+        plan.reason_codes.push(ReasonCode::ModelColdStart);
+        state.metrics.model_cold_starts_total.inc();
+
+        if state.engine.capabilities().model_mgmt {
+            maestro_core::eviction::EvictionManager::ensure_capacity(
+                &state.model_store,
+                &state.engine,
+                None,
+            )
+            .await;
+
+            state.model_store.set_warming(model_name);
+            info!(%trace_id, model=%model_name, "eager-loading cold model");
+            match state.engine.load_model(model_name).await {
+                Ok(()) => {
+                    state.model_store.set_hot(model_name, None);
+                    info!(%trace_id, model=%model_name, "model warmed successfully");
+                }
+                Err(e) => {
+                    warn!(%trace_id, model=%model_name, error=%e, "model warm failed, proceeding anyway");
+                    state.model_store.set_cold(model_name);
+                }
+            }
+        }
+    }
+    state.model_store.touch(model_name);
+
     if plan.mode == maestro_core::trace::ExecutionMode::Safe {
         state.metrics.safe_mode_activations_total.inc();
     }
 
-    if plan.reason_codes.contains(&ReasonCode::HeavyRequestRejected) {
+    if plan
+        .reason_codes
+        .contains(&ReasonCode::HeavyRequestRejected)
+    {
         state.metrics.requests_total.inc("rejected");
         state.trace_store.insert(build_trace(
-            &trace_id, &req, &plan, start,
-            None, CancelOutcome::NotCancelled, RequestOutcome::Rejected, 0, None,
+            &trace_id,
+            &req,
+            &plan,
+            start,
+            None,
+            CancelOutcome::NotCancelled,
+            RequestOutcome::Rejected,
+            0,
+            None,
         ));
         return error_response(
             ErrorCode::HeavyRequestRejected,
@@ -109,9 +192,9 @@ pub async fn chat_completions(
         );
     }
 
-    // ── 3. Admit (semaphore + bounded queue) ────────────────────────
+    // ── 3. Admit (priority queue + semaphore) ─────────────────────
 
-    let permit = match acquire_permit(&state, &req, &plan, &trace_id, start).await {
+    let permit = match acquire_permit(&state, &req, &plan, priority, &trace_id, start).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -124,6 +207,11 @@ pub async fn chat_completions(
 
     state.metrics.requests_inflight.inc();
 
+    state
+        .metrics
+        .request_overhead_ms
+        .observe(start.elapsed().as_secs_f64() * 1000.0);
+
     // ── 4. Stream (peek + retry + SSE) ──────────────────────────────
 
     let engine_caps = state.engine.capabilities();
@@ -133,14 +221,20 @@ pub async fn chat_completions(
         trace_id: trace_id.clone(),
         cancel: cancel.clone(),
         metrics: state.metrics.clone(),
+        priority_queue: state.priority_queue.clone(),
+        model_store: state.model_store.clone(),
+        model_name: model_name.to_string(),
         cooperative_cancel: engine_caps.cooperative_cancel,
     };
 
     let messages = to_engine_messages(&req.messages);
+    let sampling = req.sampling_params();
 
     let peek = match peek_engine_with_retry(
-        &state, &plan, &messages, &cancel, &trace_id, &req, start, queued_ms,
-    ).await {
+        &state, &plan, &messages, &sampling, &cancel, &trace_id, &req, start, queued_ms,
+    )
+    .await
+    {
         Ok(p) => p,
         Err(resp) => {
             drop(permit);
@@ -152,7 +246,9 @@ pub async fn chat_completions(
     let mut active_plan = plan.clone();
     active_plan.reason_codes.extend(peek.extra_reason_codes);
     if !engine_caps.cooperative_cancel {
-        active_plan.reason_codes.push(ReasonCode::EngineNoHardCancel);
+        active_plan
+            .reason_codes
+            .push(ReasonCode::EngineNoHardCancel);
     }
 
     // ── 5. Build SSE response ───────────────────────────────────────
@@ -166,7 +262,7 @@ pub async fn chat_completions(
         active_plan.clone(),
         req.model.clone(),
         req.messages,
-        req.max_new_tokens,
+        effective_max,
         state.metrics.clone(),
         state.trace_store.clone(),
         start,
@@ -184,6 +280,14 @@ pub async fn chat_completions(
         .into_response();
 
     attach_explainability_headers(&mut resp, &trace_id, &active_plan, peek.first_chunk_ms);
+
+    let model_state_str = if was_cold { "cold_start" } else { "hot" };
+    resp.headers_mut().insert(
+        "x-maestro-model-state",
+        model_state_str
+            .parse()
+            .expect("model state is valid header value"),
+    );
 
     resp
 }
@@ -229,12 +333,14 @@ fn validate_request(
 
 // ── Admission (semaphore + bounded queue) ───────────────────────────────
 
-/// Try to acquire a semaphore permit. If all slots are busy, queue up to
-/// `max_queue` waiters. Returns the permit on success or an HTTP error response.
+/// Try to acquire a semaphore permit. If all slots are busy, insert into the
+/// priority queue and wait for dispatch. Returns the permit on success or an
+/// HTTP error response.
 async fn acquire_permit(
     state: &AppState,
     req: &ChatCompletionsRequest,
     plan: &ExecutionPlan,
+    priority: PriorityTier,
     trace_id: &str,
     start: Instant,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
@@ -242,37 +348,69 @@ async fn acquire_permit(
         return Ok(p);
     }
 
-    let current_queue = state.metrics.queue_depth.get();
-    let max_queue = state.config.scheduler.max_queue as u64;
+    let rx = match state.priority_queue.enqueue(priority) {
+        Some(rx) => rx,
+        None => {
+            warn!(%trace_id, priority = %priority, "queue full: rejecting request");
+            state.metrics.requests_total.inc("rejected");
 
-    if current_queue >= max_queue {
-        warn!(%trace_id, current_queue, max_queue, "queue full: rejecting request");
+            let mut reasons = plan.reason_codes.clone();
+            reasons.push(ReasonCode::QueueFull);
+            let reject_plan = ExecutionPlan {
+                reason_codes: reasons,
+                ..plan.clone()
+            };
+
+            state.trace_store.insert(build_trace(
+                trace_id,
+                req,
+                &reject_plan,
+                start,
+                None,
+                CancelOutcome::NotCancelled,
+                RequestOutcome::Rejected,
+                0,
+                None,
+            ));
+
+            return Err(error_response(
+                ErrorCode::QueueFull,
+                &format!(
+                    "Queue full (max_active_streams={}, max_queue={})",
+                    state.config.scheduler.max_active_streams, state.config.scheduler.max_queue,
+                ),
+                trace_id,
+            ));
+        }
+    };
+
+    info!(%trace_id, %priority, queue_len = state.priority_queue.len(), "queuing request with priority");
+    state.metrics.queue_depth.inc();
+    let queued_at = Instant::now();
+
+    // Wait for the priority queue to dispatch us
+    if rx.await.is_err() {
+        state.metrics.queue_depth.dec();
         state.metrics.requests_total.inc("rejected");
-
-        let mut reasons = plan.reason_codes.clone();
-        reasons.push(ReasonCode::QueueFull);
-        let reject_plan = ExecutionPlan { reason_codes: reasons, ..plan.clone() };
-
         state.trace_store.insert(build_trace(
-            trace_id, req, &reject_plan, start,
-            None, CancelOutcome::NotCancelled, RequestOutcome::Rejected, 0, None,
+            trace_id,
+            req,
+            plan,
+            start,
+            None,
+            CancelOutcome::NotCancelled,
+            RequestOutcome::Rejected,
+            0,
+            None,
         ));
-
         return Err(error_response(
-            ErrorCode::QueueFull,
-            &format!(
-                "Queue full (max_active_streams={}, max_queue={})",
-                state.config.scheduler.max_active_streams,
-                state.config.scheduler.max_queue,
-            ),
+            ErrorCode::Internal,
+            "priority queue sender dropped",
             trace_id,
         ));
     }
 
-    info!(%trace_id, current_queue, "queuing request, waiting for permit");
-    state.metrics.queue_depth.inc();
-    let queued_at = Instant::now();
-
+    // Now acquire the semaphore permit
     let result = state.semaphore.clone().acquire_owned().await;
     state.metrics.queue_depth.dec();
 
@@ -284,10 +422,21 @@ async fn acquire_permit(
         Err(_) => {
             state.metrics.requests_total.inc("rejected");
             state.trace_store.insert(build_trace(
-                trace_id, req, plan, start,
-                None, CancelOutcome::NotCancelled, RequestOutcome::Rejected, 0, None,
+                trace_id,
+                req,
+                plan,
+                start,
+                None,
+                CancelOutcome::NotCancelled,
+                RequestOutcome::Rejected,
+                0,
+                None,
             ));
-            Err(error_response(ErrorCode::Internal, "semaphore closed unexpectedly", trace_id))
+            Err(error_response(
+                ErrorCode::Internal,
+                "semaphore closed unexpectedly",
+                trace_id,
+            ))
         }
     }
 }
@@ -313,6 +462,7 @@ async fn peek_engine_with_retry(
     state: &AppState,
     plan: &ExecutionPlan,
     messages: &[ChatMessage],
+    sampling: &SamplingParams,
     cancel: &CancellationToken,
     trace_id: &str,
     req: &ChatCompletionsRequest,
@@ -327,6 +477,7 @@ async fn peek_engine_with_retry(
             model: plan.selected_engine.clone(),
             messages: messages.to_vec(),
             max_new_tokens: Some(plan.effective_max_new_tokens),
+            sampling: sampling.clone(),
         };
 
         let mut stream = state.engine.chat_stream(chat_req, cancel.clone());
@@ -354,13 +505,27 @@ async fn peek_engine_with_retry(
 
             let mut final_reasons = plan.reason_codes.clone();
             final_reasons.extend(extra_reasons);
-            let final_plan = ExecutionPlan { reason_codes: final_reasons, ..plan.clone() };
+            let final_plan = ExecutionPlan {
+                reason_codes: final_reasons,
+                ..plan.clone()
+            };
 
-            let final_code = if attempt > 0 { ErrorCode::FallbackExhausted } else { error_code };
+            let final_code = if attempt > 0 {
+                ErrorCode::FallbackExhausted
+            } else {
+                error_code
+            };
 
             state.trace_store.insert(build_trace(
-                trace_id, req, &final_plan, start,
-                None, CancelOutcome::NotCancelled, RequestOutcome::Error, 0, queued_ms,
+                trace_id,
+                req,
+                &final_plan,
+                start,
+                None,
+                CancelOutcome::NotCancelled,
+                RequestOutcome::Error,
+                0,
+                queued_ms,
             ));
 
             return Err(error_response(final_code, &e.message, trace_id));
@@ -386,7 +551,9 @@ async fn peek_engine_with_retry(
 /// Map engine error codes to (metric label, HTTP error code, retryable?).
 fn classify_engine_error(code: &EngineErrorCode) -> (&'static str, ErrorCode, bool) {
     match code {
-        EngineErrorCode::EngineUnavailable => ("ENGINE_UNAVAILABLE", ErrorCode::EngineUnavailable, true),
+        EngineErrorCode::EngineUnavailable => {
+            ("ENGINE_UNAVAILABLE", ErrorCode::EngineUnavailable, true)
+        }
         EngineErrorCode::Timeout => ("TIMEOUT", ErrorCode::EngineTimeout, true),
         EngineErrorCode::StreamParse => ("STREAM_PARSE", ErrorCode::EngineStreamParseError, false),
         EngineErrorCode::Internal => ("INTERNAL", ErrorCode::Internal, false),
@@ -541,31 +708,63 @@ fn attach_explainability_headers(
 ) {
     let h = resp.headers_mut();
 
-    h.insert("x-maestro-trace-id", trace_id.parse().expect("trace_id is valid header value"));
+    h.insert(
+        "x-maestro-trace-id",
+        trace_id.parse().expect("trace_id is valid header value"),
+    );
     h.insert(
         "x-maestro-mode",
-        plan.mode.to_string().parse().expect("mode string is valid header value"),
+        plan.mode
+            .to_string()
+            .parse()
+            .expect("mode string is valid header value"),
     );
 
-    let reasons_str = plan.reason_codes.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(",");
+    let reasons_str = plan
+        .reason_codes
+        .iter()
+        .map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
     if !reasons_str.is_empty() {
         h.insert(
             "x-maestro-reasons",
-            reasons_str.parse().expect("reason codes are valid header value"),
+            reasons_str
+                .parse()
+                .expect("reason codes are valid header value"),
         );
     }
 
     h.insert(
         "x-maestro-engine",
-        plan.selected_engine.parse().expect("engine name is valid header value"),
+        plan.selected_engine
+            .parse()
+            .expect("engine name is valid header value"),
     );
-    h.insert("cache-control", "no-cache".parse().expect("'no-cache' is valid header value"));
-    h.insert("x-accel-buffering", "no".parse().expect("'no' is valid header value"));
+    h.insert(
+        "x-maestro-priority",
+        plan.priority
+            .to_string()
+            .parse()
+            .expect("priority tier is valid header value"),
+    );
+    h.insert(
+        "cache-control",
+        "no-cache"
+            .parse()
+            .expect("'no-cache' is valid header value"),
+    );
+    h.insert(
+        "x-accel-buffering",
+        "no".parse().expect("'no' is valid header value"),
+    );
 
     if let Some(ms) = first_chunk_ms {
         h.insert(
             "x-first-chunk-ms",
-            ms.to_string().parse().expect("numeric string is valid header value"),
+            ms.to_string()
+                .parse()
+                .expect("numeric string is valid header value"),
         );
     }
 }
@@ -620,7 +819,7 @@ fn build_trace(
         created_at: chrono::Utc::now().to_rfc3339(),
         request: RequestSummary {
             prompt_chars,
-            requested_max_new_tokens: req.max_new_tokens,
+            requested_max_new_tokens: req.effective_max_tokens(),
             engine_preference: req.model.clone(),
         },
         plan: plan.clone(),
@@ -642,6 +841,9 @@ struct StreamDropGuard {
     trace_id: String,
     cancel: CancellationToken,
     metrics: Arc<Metrics>,
+    priority_queue: Arc<maestro_core::priority::PriorityQueue>,
+    model_store: Arc<maestro_core::model_store::ModelStore>,
+    model_name: String,
     cooperative_cancel: bool,
 }
 
@@ -649,7 +851,11 @@ impl Drop for StreamDropGuard {
     fn drop(&mut self) {
         if !self.cancel.is_cancelled() {
             self.cancel.cancel();
-            let label = if self.cooperative_cancel { "soft_cancelled" } else { "hard_cancelled" };
+            let label = if self.cooperative_cancel {
+                "soft_cancelled"
+            } else {
+                "hard_cancelled"
+            };
             self.metrics.cancellations_total.inc(label);
             tracing::info!(
                 trace_id=%self.trace_id,
@@ -657,7 +863,9 @@ impl Drop for StreamDropGuard {
                 "stream dropped -> cancellation triggered"
             );
         }
+        self.model_store.release(&self.model_name);
         self.metrics.requests_inflight.dec();
+        self.priority_queue.dispatch_next();
     }
 }
 

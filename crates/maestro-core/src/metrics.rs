@@ -191,9 +191,14 @@ pub struct Metrics {
     pub fallback_total: Counter,
     pub engine_errors_total: LabeledCounter,
     pub safe_mode_activations_total: Counter,
+    pub priority_dispatches_total: LabeledCounter,
+    pub model_cold_starts_total: Counter,
+    pub models_resident: Gauge,
     pub ttft_ms: Histogram,
     pub stream_duration_ms: Histogram,
     pub tokens_out_total: Counter,
+    /// Time spent in Maestro overhead (planning + admission) before engine call.
+    pub request_overhead_ms: Histogram,
 }
 
 impl Metrics {
@@ -206,9 +211,15 @@ impl Metrics {
             fallback_total: Counter::new(),
             engine_errors_total: LabeledCounter::new("code"),
             safe_mode_activations_total: Counter::new(),
+            priority_dispatches_total: LabeledCounter::new("tier"),
+            model_cold_starts_total: Counter::new(),
+            models_resident: Gauge::new(),
             ttft_ms: Histogram::new(),
             stream_duration_ms: Histogram::new(),
             tokens_out_total: Counter::new(),
+            request_overhead_ms: Histogram::with_buckets(&[
+                0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0,
+            ]),
         }
     }
 
@@ -261,6 +272,28 @@ impl Metrics {
             self.safe_mode_activations_total.get()
         ));
 
+        out.push_str("# HELP maestro_priority_dispatches_total Priority dispatches by tier.\n");
+        out.push_str("# TYPE maestro_priority_dispatches_total counter\n");
+        out.push_str(
+            &self
+                .priority_dispatches_total
+                .render("maestro_priority_dispatches_total"),
+        );
+
+        out.push_str("# HELP maestro_model_cold_starts_total Total cold start loads.\n");
+        out.push_str("# TYPE maestro_model_cold_starts_total counter\n");
+        out.push_str(&format!(
+            "maestro_model_cold_starts_total {}\n",
+            self.model_cold_starts_total.get()
+        ));
+
+        out.push_str("# HELP maestro_models_resident Currently loaded models.\n");
+        out.push_str("# TYPE maestro_models_resident gauge\n");
+        out.push_str(&format!(
+            "maestro_models_resident {}\n",
+            self.models_resident.get()
+        ));
+
         out.push_str("# HELP maestro_ttft_ms Time to first token in milliseconds.\n");
         out.push_str("# TYPE maestro_ttft_ms histogram\n");
         out.push_str(&self.ttft_ms.render("maestro_ttft_ms"));
@@ -275,6 +308,16 @@ impl Metrics {
             "maestro_tokens_out_total {}\n",
             self.tokens_out_total.get()
         ));
+
+        out.push_str(
+            "# HELP maestro_request_overhead_ms Maestro overhead before engine call in ms.\n",
+        );
+        out.push_str("# TYPE maestro_request_overhead_ms histogram\n");
+        out.push_str(
+            &self
+                .request_overhead_ms
+                .render("maestro_request_overhead_ms"),
+        );
 
         out
     }

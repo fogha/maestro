@@ -1,4 +1,6 @@
 use crate::LimitsConfig;
+use crate::model_store::ModelState;
+use crate::priority::PriorityTier;
 use crate::resource::{PressureLevel, ResourceSnapshot};
 use crate::trace::{ExecutionMode, ExecutionPlan, ReasonCode};
 
@@ -8,6 +10,8 @@ pub struct PlannerInput {
     pub prompt_chars: usize,
     pub requested_max_new_tokens: Option<usize>,
     pub engine_preference: Option<String>,
+    /// Model residency state — affects cold-start estimation and token clamping.
+    pub model_state: Option<ModelState>,
 }
 
 /// Planner configuration controlling safe-mode thresholds.
@@ -96,6 +100,21 @@ impl Planner {
             .clone()
             .unwrap_or_else(|| default_engine.to_string());
 
+        // When the model is cold under pressure, clamp tokens further
+        let effective_max = if under_pressure
+            && matches!(input.model_state, Some(ModelState::Cold))
+            && mode == ExecutionMode::Safe
+        {
+            let cold_clamped = effective_max / 2;
+            let cold_clamped = cold_clamped.max(1);
+            if cold_clamped < effective_max {
+                reasons.push(ReasonCode::ModelColdStart);
+            }
+            cold_clamped
+        } else {
+            effective_max
+        };
+
         let fallback_allowed = mode == ExecutionMode::Normal;
 
         ExecutionPlan {
@@ -104,6 +123,7 @@ impl Planner {
             selected_engine,
             fallback_allowed,
             reason_codes: reasons,
+            priority: PriorityTier::Normal,
         }
     }
 }
@@ -148,6 +168,7 @@ mod tests {
             prompt_chars: 100,
             requested_max_new_tokens: Some(256),
             engine_preference: None,
+            model_state: None,
         };
         let plan = planner.plan(&input, &normal_snapshot(), &limits(), "ollama");
         assert_eq!(plan.mode, ExecutionMode::Normal);
@@ -163,6 +184,7 @@ mod tests {
             prompt_chars: 100,
             requested_max_new_tokens: Some(256),
             engine_preference: None,
+            model_state: None,
         };
         let plan = planner.plan(&input, &pressure_snapshot(), &limits(), "ollama");
         assert_eq!(plan.mode, ExecutionMode::Safe);
@@ -179,6 +201,7 @@ mod tests {
             prompt_chars: 10000,
             requested_max_new_tokens: Some(256),
             engine_preference: None,
+            model_state: None,
         };
         let snap = ResourceSnapshot {
             pressure_level: PressureLevel::Yellow,
@@ -200,6 +223,7 @@ mod tests {
             prompt_chars: 100,
             requested_max_new_tokens: None,
             engine_preference: Some("llama_cpp".to_string()),
+            model_state: None,
         };
         let plan = planner.plan(&input, &normal_snapshot(), &limits(), "ollama");
         assert_eq!(plan.selected_engine, "llama_cpp");
@@ -212,8 +236,46 @@ mod tests {
             prompt_chars: 100,
             requested_max_new_tokens: Some(99999),
             engine_preference: None,
+            model_state: None,
         };
         let plan = planner.plan(&input, &normal_snapshot(), &limits(), "ollama");
         assert_eq!(plan.effective_max_new_tokens, 1024);
+    }
+
+    #[test]
+    fn cold_model_under_pressure_clamps_further() {
+        let planner = Planner::new(PlannerThresholds::default());
+        let input = PlannerInput {
+            prompt_chars: 100,
+            requested_max_new_tokens: Some(256),
+            engine_preference: None,
+            model_state: Some(ModelState::Cold),
+        };
+        let plan = planner.plan(&input, &pressure_snapshot(), &limits(), "ollama");
+        assert_eq!(plan.mode, ExecutionMode::Safe);
+        assert!(
+            plan.effective_max_new_tokens < 128,
+            "cold model under pressure should be clamped harder, got {}",
+            plan.effective_max_new_tokens
+        );
+        assert!(plan.reason_codes.contains(&ReasonCode::ModelColdStart));
+    }
+
+    #[test]
+    fn hot_model_under_pressure_normal_safe_clamp() {
+        let planner = Planner::new(PlannerThresholds::default());
+        let input = PlannerInput {
+            prompt_chars: 100,
+            requested_max_new_tokens: Some(256),
+            engine_preference: None,
+            model_state: Some(ModelState::Hot),
+        };
+        let plan = planner.plan(&input, &pressure_snapshot(), &limits(), "ollama");
+        assert_eq!(plan.mode, ExecutionMode::Safe);
+        assert!(
+            plan.effective_max_new_tokens >= 128,
+            "hot model should get normal safe-mode clamp, got {}",
+            plan.effective_max_new_tokens
+        );
     }
 }

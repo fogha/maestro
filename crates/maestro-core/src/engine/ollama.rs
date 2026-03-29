@@ -29,7 +29,108 @@ impl Engine for OllamaEngine {
             streaming: true,
             cooperative_cancel: true,
             model_mgmt: true,
+            supports_beneficial_parallelism: false,
+            supports_cross_model_concurrency: false,
+            reports_loaded_models: true,
         }
+    }
+
+    fn list_models(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<AvailableModel>> + Send + '_>> {
+        Box::pin(async {
+            let url = format!("{}/api/tags", self.base_url);
+            let resp = match self.client.get(&url).send().await {
+                Ok(r) if r.status().is_success() => r,
+                _ => return vec![],
+            };
+            let body = match resp.text().await {
+                Ok(t) => t,
+                Err(_) => return vec![],
+            };
+            let parsed: OllamaTagsResponse = match serde_json::from_str(&body) {
+                Ok(p) => p,
+                Err(_) => return vec![],
+            };
+            parsed
+                .models
+                .into_iter()
+                .map(|m| AvailableModel {
+                    id: m.name,
+                    owned_by: "ollama".to_string(),
+                    size_bytes: Some(m.size),
+                })
+                .collect()
+        })
+    }
+
+    fn list_loaded_models(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<crate::model_store::LoadedModelInfo>> + Send + '_>,
+    > {
+        Box::pin(async {
+            let url = format!("{}/api/ps", self.base_url);
+            let resp = match self.client.get(&url).send().await {
+                Ok(r) if r.status().is_success() => r,
+                _ => return vec![],
+            };
+            let body = match resp.text().await {
+                Ok(t) => t,
+                Err(_) => return vec![],
+            };
+            let parsed: OllamaPsResponse = match serde_json::from_str(&body) {
+                Ok(p) => p,
+                Err(_) => return vec![],
+            };
+            parsed
+                .models
+                .into_iter()
+                .map(|m| crate::model_store::LoadedModelInfo {
+                    name: m.name,
+                    size_bytes: Some(m.size),
+                    expires_at: Some(m.expires_at),
+                })
+                .collect()
+        })
+    }
+
+    fn load_model(
+        &self,
+        model: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        let model = model.to_string();
+        Box::pin(async move {
+            let url = format!("{}/api/generate", self.base_url);
+            let body = serde_json::json!({
+                "model": model,
+                "keep_alive": "5m",
+            });
+            match self.client.post(&url).json(&body).send().await {
+                Ok(r) if r.status().is_success() => Ok(()),
+                Ok(r) => Err(format!("load_model HTTP {}", r.status())),
+                Err(e) => Err(format!("load_model failed: {e}")),
+            }
+        })
+    }
+
+    fn unload_model(
+        &self,
+        model: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        let model = model.to_string();
+        Box::pin(async move {
+            let url = format!("{}/api/generate", self.base_url);
+            let body = serde_json::json!({
+                "model": model,
+                "keep_alive": "0",
+            });
+            match self.client.post(&url).json(&body).send().await {
+                Ok(r) if r.status().is_success() => Ok(()),
+                Ok(r) => Err(format!("unload_model HTTP {}", r.status())),
+                Err(e) => Err(format!("unload_model failed: {e}")),
+            }
+        })
     }
 
     fn chat_stream(&self, req: ChatRequest, cancel: CancellationToken) -> BoxStream<StreamEvent> {
@@ -37,7 +138,18 @@ impl Engine for OllamaEngine {
         let url = format!("{}/api/chat", self.base_url);
 
         Box::pin(stream! {
-            let body = serde_json::json!({
+            let mut options = serde_json::Map::new();
+            if let Some(t) = req.sampling.temperature {
+                options.insert("temperature".to_string(), serde_json::json!(t));
+            }
+            if let Some(p) = req.sampling.top_p {
+                options.insert("top_p".to_string(), serde_json::json!(p));
+            }
+            if let Some(ref stops) = req.sampling.stop {
+                options.insert("stop".to_string(), serde_json::json!(stops));
+            }
+
+            let mut body = serde_json::json!({
                 "model": req.model,
                 "messages": req.messages.iter().map(|m| serde_json::json!({
                     "role": m.role,
@@ -45,6 +157,9 @@ impl Engine for OllamaEngine {
                 })).collect::<Vec<_>>(),
                 "stream": true
             });
+            if !options.is_empty() {
+                body["options"] = serde_json::Value::Object(options);
+            }
 
             let resp = tokio::select! {
                 _ = cancel.cancelled() => {
@@ -164,6 +279,34 @@ struct OllamaMessage {
     content: Option<String>,
 }
 
+#[derive(Deserialize, Debug)]
+struct OllamaTagsResponse {
+    #[serde(default)]
+    models: Vec<OllamaTagModel>,
+}
+
+#[derive(Deserialize, Debug)]
+struct OllamaTagModel {
+    name: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize, Debug)]
+struct OllamaPsResponse {
+    #[serde(default)]
+    models: Vec<OllamaPsModel>,
+}
+
+#[derive(Deserialize, Debug)]
+struct OllamaPsModel {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    expires_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +321,7 @@ mod tests {
                 content: content.to_string(),
             }],
             max_new_tokens: Some(10),
+            sampling: SamplingParams::default(),
         }
     }
 
@@ -198,6 +342,7 @@ mod tests {
         assert!(caps.streaming);
         assert!(caps.cooperative_cancel);
         assert!(caps.model_mgmt);
+        assert!(caps.reports_loaded_models);
     }
 
     #[tokio::test]

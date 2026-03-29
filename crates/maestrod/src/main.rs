@@ -2,10 +2,13 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use maestro_core::Config;
 use maestro_core::engine::Engine;
-use maestro_core::engine::fake::FakeEngine;
+use maestro_core::engine::llamacpp::LlamaCppEngine;
 use maestro_core::engine::ollama::OllamaEngine;
+use maestro_core::engine::registry::EngineRegistry;
 use maestro_core::metrics::Metrics;
+use maestro_core::model_store::{ModelStore, ResidencyConfig};
 use maestro_core::planner::{Planner, PlannerThresholds};
+use maestro_core::priority::PriorityQueue;
 use maestro_core::resource::{ResourceMonitor, ResourceThresholds};
 use maestro_core::trace::TraceStore;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -44,16 +47,26 @@ async fn main() -> Result<()> {
         );
     }
 
-    let engine: Arc<dyn Engine> = match config.engine.kind.as_str() {
-        "ollama" => {
-            let timeout_ms = config.engine.timeout_ms.unwrap_or(30_000);
-            Arc::new(OllamaEngine::new(
-                config.engine.base_url.clone(),
-                timeout_ms,
-            ))
-        }
-        _ => Arc::new(FakeEngine::new()),
-    };
+    let primary_engine: Arc<dyn Engine> = build_engine(
+        &config.engine.kind,
+        &config.engine.base_url,
+        config.engine.timeout_ms,
+    );
+
+    let mut registry_builder =
+        EngineRegistry::builder(&config.engine.kind).register(&config.engine.kind, primary_engine);
+
+    for extra in &config.engines {
+        let engine = build_engine(&extra.kind, &extra.base_url, extra.timeout_ms);
+        registry_builder = registry_builder.register(&extra.name, engine);
+    }
+
+    for rule in &config.routing {
+        registry_builder = registry_builder.route(&rule.model, &rule.engine);
+    }
+
+    let engine_registry = Arc::new(registry_builder.build());
+    let engine: Arc<dyn Engine> = engine_registry.clone();
 
     let metrics = Arc::new(Metrics::new());
     let trace_store = Arc::new(TraceStore::new(1024));
@@ -103,16 +116,58 @@ async fn main() -> Result<()> {
     resource_monitor.sample();
     resource_monitor.spawn_polling(Duration::from_secs(5));
 
+    let default_residency = ResidencyConfig::default();
+    let residency_config = ResidencyConfig {
+        max_resident_models: config
+            .residency
+            .as_ref()
+            .and_then(|r| r.max_resident_models)
+            .unwrap_or(default_residency.max_resident_models),
+        max_resident_mb: config
+            .residency
+            .as_ref()
+            .and_then(|r| r.max_resident_mb)
+            .unwrap_or(default_residency.max_resident_mb),
+        idle_timeout: config
+            .residency
+            .as_ref()
+            .and_then(|r| r.idle_timeout_secs)
+            .map(Duration::from_secs)
+            .unwrap_or(default_residency.idle_timeout),
+    };
+    let model_store = Arc::new(ModelStore::new(residency_config));
+
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let state = Arc::new(AppState {
         config: config.clone(),
         engine,
+        engine_registry,
         semaphore: Arc::new(Semaphore::new(config.scheduler.max_active_streams)),
-        metrics,
+        priority_queue: Arc::new(PriorityQueue::new(config.scheduler.max_queue)),
+        metrics: metrics.clone(),
         trace_store,
         planner,
+        model_store: model_store.clone(),
         resource_snapshot,
     });
+
+    {
+        let engine = state.engine.clone();
+        let store = model_store;
+        let m = metrics;
+        let reports_loaded = engine.capabilities().reports_loaded_models;
+        tokio::spawn(async move {
+            loop {
+                if reports_loaded {
+                    let loaded = engine.list_loaded_models().await;
+                    store.sync_from_engine(&loaded);
+                }
+                m.models_resident.set(store.hot_count() as u64);
+                maestro_core::eviction::EvictionManager::evict_idle(&store, &engine).await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        });
+    }
 
     let app = maestrod::build_router(state);
 
@@ -128,4 +183,16 @@ async fn main() -> Result<()> {
         .context("Server failed to run")?;
 
     Ok(())
+}
+
+fn build_engine(kind: &str, base_url: &str, timeout_ms: Option<u64>) -> Arc<dyn Engine> {
+    let timeout = timeout_ms.unwrap_or(30_000);
+    match kind {
+        "ollama" => Arc::new(OllamaEngine::new(base_url.to_string(), timeout)),
+        "llama_cpp" => Arc::new(LlamaCppEngine::new(base_url.to_string(), timeout)),
+        other => panic!(
+            "unsupported engine kind '{}' — supported: ollama, llama_cpp",
+            other
+        ),
+    }
 }

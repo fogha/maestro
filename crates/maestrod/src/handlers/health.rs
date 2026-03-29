@@ -26,10 +26,39 @@ pub async fn version() -> Json<Value> {
     }))
 }
 
-/// `GET /status` — rich readiness snapshot: pressure, engine, scheduler.
+/// `GET /status` — rich readiness snapshot: pressure, engine, scheduler, models.
 pub async fn status(state: State<Arc<AppState>>) -> Json<Value> {
     let snapshot = state.resource_snapshot.read().clone();
-    let caps = state.engine.capabilities();
+    let model_snapshot = state.model_store.snapshot();
+    let residency = state.model_store.residency_config();
+
+    let engines_json: Vec<Value> = state
+        .engine_registry
+        .all_capabilities()
+        .into_iter()
+        .map(|(name, caps)| {
+            let is_default = name == state.engine_registry.default_name();
+            json!({
+                "name": name,
+                "default": is_default,
+                "capabilities": {
+                    "streaming": caps.streaming,
+                    "cooperative_cancel": caps.cooperative_cancel,
+                    "model_mgmt": caps.model_mgmt,
+                    "supports_beneficial_parallelism": caps.supports_beneficial_parallelism,
+                    "supports_cross_model_concurrency": caps.supports_cross_model_concurrency,
+                    "reports_loaded_models": caps.reports_loaded_models
+                }
+            })
+        })
+        .collect();
+
+    let routes_json: Vec<Value> = state
+        .engine_registry
+        .routes()
+        .into_iter()
+        .map(|(model, engine)| json!({"model": model, "engine": engine}))
+        .collect();
 
     Json(json!({
         "status": "running",
@@ -41,21 +70,21 @@ pub async fn status(state: State<Arc<AppState>>) -> Json<Value> {
             "swap_delta_mb": snapshot.swap_delta_mb,
             "captured_at": snapshot.captured_at
         },
-        "engine": {
-            "kind": state.config.engine.kind,
-            "model": state.config.engine.model,
-            "available": true,
-            "capabilities": {
-                "streaming": caps.streaming,
-                "cooperative_cancel": caps.cooperative_cancel,
-                "model_mgmt": caps.model_mgmt
-            }
-        },
+        "engines": engines_json,
+        "routing": routes_json,
+        "default_model": state.config.engine.model,
         "scheduler": {
             "active": state.metrics.requests_inflight.get(),
             "max_active_streams": state.config.scheduler.max_active_streams,
             "queue_depth": state.metrics.queue_depth.get(),
             "max_queue": state.config.scheduler.max_queue
+        },
+        "models": {
+            "resident": model_snapshot,
+            "hot_count": state.model_store.hot_count(),
+            "resident_size_mb": state.model_store.resident_size_mb(),
+            "max_resident_models": residency.max_resident_models,
+            "max_resident_mb": residency.max_resident_mb
         }
     }))
 }

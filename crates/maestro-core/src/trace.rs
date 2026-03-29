@@ -1,3 +1,4 @@
+use crate::priority::PriorityTier;
 use parking_lot::RwLock;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -14,6 +15,7 @@ pub enum ReasonCode {
     FallbackAttempted,
     HeavyRequestRejected,
     ModelColdStart,
+    ResidencyEviction,
 }
 
 impl ReasonCode {
@@ -28,6 +30,7 @@ impl ReasonCode {
             Self::FallbackAttempted => "FALLBACK_ATTEMPTED",
             Self::HeavyRequestRejected => "HEAVY_REQUEST_REJECTED",
             Self::ModelColdStart => "MODEL_COLD_START",
+            Self::ResidencyEviction => "RESIDENCY_EVICTION",
         }
     }
 }
@@ -63,6 +66,7 @@ pub struct ExecutionPlan {
     pub selected_engine: String,
     pub fallback_allowed: bool,
     pub reason_codes: Vec<ReasonCode>,
+    pub priority: PriorityTier,
 }
 
 /// Cancellation outcome recorded in a trace.
@@ -175,6 +179,7 @@ mod tests {
                 selected_engine: "fake".to_string(),
                 fallback_allowed: false,
                 reason_codes: vec![],
+                priority: PriorityTier::Normal,
             },
             timings: TraceTiming {
                 queued_ms: None,

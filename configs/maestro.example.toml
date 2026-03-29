@@ -1,21 +1,84 @@
+# ── Maestro Configuration ────────────────────────────────────────────────
+#
+# Copy this file and adjust for your setup:
+#   cp configs/maestro.example.toml maestro.toml
+#   maestrod --config maestro.toml
+#
+# All optional sections can be omitted entirely — sensible defaults apply.
+
+# ── Server ──────────────────────────────────────────────────────────────
+
 [server]
 host = "127.0.0.1"
 port = 8080
 
+# ── Primary Engine ──────────────────────────────────────────────────────
+#
+# The LLM backend Maestro sits in front of.
+# Supported: "ollama", "llama_cpp"
+
 [engine]
 kind = "ollama"
 base_url = "http://localhost:11434"
-model = "llama3.2:3b"
+model = "llama3.2:3b"                  # default model when request omits one
+# timeout_ms = 30000                   # per-request timeout (default: 30s)
+
+# ── Request Limits ──────────────────────────────────────────────────────
 
 [limits]
-max_prompt_chars = 12000
-default_max_new_tokens = 256
-max_new_tokens_hard = 1024
+max_prompt_chars = 12000               # reject prompts larger than this
+default_max_new_tokens = 256           # applied when request omits max_tokens
+max_new_tokens_hard = 1024             # absolute ceiling, even explicit requests are clamped
+
+# ── Scheduler ───────────────────────────────────────────────────────────
+#
+# Controls how many requests run concurrently and how overflow is handled.
+# Requests beyond max_active_streams wait in a priority queue up to max_queue.
 
 [scheduler]
-max_active_streams = 1
-max_queue = 16
+max_active_streams = 1                 # how many generations can run at once
+max_queue = 16                         # 0 = reject immediately when full
+
+# ── Planner (optional) ─────────────────────────────────────────────────
+#
+# Overrides for the LLM-aware planner that decides whether to enter safe
+# mode and how aggressively to clamp token output.
 
 [planner]
-safe_mode_swap_trend = "rising"
-safe_mode_mem_available_mb = 1500
+safe_mode_mem_available_mb = 1500      # enter safe mode below this (default: 1500)
+# safe_mode_token_clamp_factor = 0.5   # multiply max_tokens by this in safe mode
+# heavy_request_prompt_chars = 8000    # prompts above this are "heavy" (rejected under pressure)
+
+# ── Resource Monitor (optional) ─────────────────────────────────────────
+#
+# Pressure-level thresholds for the memory/swap monitor.
+# Maestro checks these every 5 seconds to decide pressure level.
+
+# [resource]
+# yellow_mem_available_mb = 2000       # below this → yellow (warn)
+# red_mem_available_mb = 500           # below this → red (critical)
+# swap_rising_threshold_mb = 100       # swap delta above this → yellow
+
+# ── Model Residency (optional) ──────────────────────────────────────────
+#
+# Controls how many models stay loaded in engine memory and when to evict.
+
+[residency]
+max_resident_models = 3                # max models loaded at once
+max_resident_mb = 8192                 # total VRAM/RAM budget for models (MB)
+idle_timeout_secs = 300                # unload models idle longer than this (5 min)
+
+# ── Multi-Engine Routing (optional) ─────────────────────────────────────
+#
+# Register additional engine backends and route specific models to them.
+# The primary [engine] above is always registered under its "kind" name.
+#
+# [[engines]]
+# name = "llama_cpp"
+# kind = "llama_cpp"
+# base_url = "http://localhost:8081"
+# timeout_ms = 60000
+#
+# [[routing]]
+# model = "codellama:7b"
+# engine = "llama_cpp"

@@ -4,11 +4,23 @@
 //! and converts the vendor wire format into a normalized [`StreamEvent`] stream.
 
 pub mod fake;
+pub mod llamacpp;
 pub mod ollama;
+pub mod registry;
 
+use crate::model_store::LoadedModelInfo;
 use futures_core::Stream;
+use serde::Serialize;
 use std::pin::Pin;
 use tokio_util::sync::CancellationToken;
+
+/// A model available in an engine (not necessarily loaded).
+#[derive(Debug, Clone, Serialize)]
+pub struct AvailableModel {
+    pub id: String,
+    pub owned_by: String,
+    pub size_bytes: Option<u64>,
+}
 
 /// Pinned, `Send`-safe stream type used for all engine output.
 pub type BoxStream<T> = Pin<Box<dyn Stream<Item = T> + Send>>;
@@ -22,6 +34,20 @@ pub struct EngineCapabilities {
     pub cooperative_cancel: bool,
     /// Can the engine list / pull / delete models?
     pub model_mgmt: bool,
+    /// Does the engine benefit from concurrent requests (e.g. continuous batching)?
+    pub supports_beneficial_parallelism: bool,
+    /// Can the engine serve multiple models simultaneously?
+    pub supports_cross_model_concurrency: bool,
+    /// Can the engine report which models are currently loaded?
+    pub reports_loaded_models: bool,
+}
+
+/// Sampling parameters forwarded to the engine when supported.
+#[derive(Debug, Clone, Default)]
+pub struct SamplingParams {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub stop: Option<Vec<String>>,
 }
 
 /// A chat completion request sent to the engine.
@@ -30,6 +56,7 @@ pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<ChatMessage>,
     pub max_new_tokens: Option<usize>,
+    pub sampling: SamplingParams,
 }
 
 /// A single message in a chat conversation.
@@ -88,6 +115,38 @@ pub enum StreamEvent {
 pub trait Engine: Send + Sync {
     fn capabilities(&self) -> EngineCapabilities;
     fn chat_stream(&self, req: ChatRequest, cancel: CancellationToken) -> BoxStream<StreamEvent>;
+
+    /// List all models available in the engine (pulled / downloaded).
+    fn list_models(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = Vec<AvailableModel>> + Send + '_>> {
+        Box::pin(async { vec![] })
+    }
+
+    /// Query models currently loaded in the engine's memory.
+    /// Returns an empty vec if the engine doesn't support reporting.
+    fn list_loaded_models(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = Vec<LoadedModelInfo>> + Send + '_>> {
+        Box::pin(async { vec![] })
+    }
+
+    /// Request the engine to load a model into memory.
+    /// Returns `Ok(())` on success or an error message.
+    fn load_model(
+        &self,
+        _model: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async { Err("not supported by this engine".to_string()) })
+    }
+
+    /// Request the engine to unload a model from memory.
+    fn unload_model(
+        &self,
+        _model: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async { Err("not supported by this engine".to_string()) })
+    }
 }
 
 // ── Helpers shared by engines ───────────────────────────────────────────

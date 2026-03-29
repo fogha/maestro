@@ -1,7 +1,7 @@
 //! `maestrod` — the Maestro HTTP daemon.
 //!
-//! Exposes an OpenAI-compatible `/v1/chat/completions` SSE endpoint plus
-//! operational endpoints (`/health`, `/version`, `/status`, `/metrics`,
+//! Exposes OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/models`)
+//! plus operational endpoints (`/health`, `/version`, `/status`, `/metrics`,
 //! `/trace/{id}`).
 
 pub mod handlers;
@@ -13,7 +13,7 @@ use axum::{
 };
 use std::sync::Arc;
 
-use crate::handlers::{chat, health};
+use crate::handlers::{chat, health, models};
 use crate::state::AppState;
 
 /// Build the Axum router with all routes wired to `state`.
@@ -24,6 +24,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/status", get(health::status))
         .route("/metrics", get(health::metrics))
         .route("/trace/{id}", get(health::trace_by_id))
+        .route("/v1/models", get(models::list_models))
         .route("/v1/chat/completions", post(chat::chat_completions))
         .with_state(state)
 }

@@ -1,4 +1,4 @@
-.PHONY: check test clippy fmt build clean all
+.PHONY: check test clippy fmt build clean all demo eval install smoke bench
 
 # Default: run all checks
 all: fmt clippy test
@@ -27,6 +27,12 @@ build:
 release:
 	cargo build --release --all
 
+# Install maestrod and maestroctl to ~/.cargo/bin
+install:
+	cargo install --path crates/maestrod
+	cargo install --path crates/maestroctl
+	@echo "✅ Installed maestrod and maestroctl"
+
 # Clean build artifacts
 clean:
 	cargo clean
@@ -35,20 +41,39 @@ clean:
 pre-commit: fmt clippy test
 	@echo "✅ All pre-commit checks passed"
 
-# Check for unwraps in production code (excluding tests)
+# Check for unwraps in production code (excluding tests and benches)
+# Requires ripgrep (rg) which can exclude in-file #[cfg(test)] blocks via glob patterns.
 check-unwraps:
 	@echo "Checking for .unwrap() in production code..."
 	@if command -v rg >/dev/null 2>&1; then \
 		! rg "\.unwrap\(\)" \
 			--glob '*.rs' \
 			--glob '!**/tests/**' \
+			--glob '!**/benches/**' \
 			--glob '!**/*test*.rs' \
 			crates/maestrod/src crates/maestroctl/src crates/maestro-core/src \
 			|| (echo "❌ Found .unwrap() in production code" && exit 1); \
 	else \
-		echo "⚠️  ripgrep not found, skipping unwrap check (install with: cargo install ripgrep)"; \
+		echo "⚠️  ripgrep (rg) not found — skipping unwrap check"; \
+		echo "   Install: brew install ripgrep  (or)  cargo install ripgrep"; \
 	fi
 	@echo "✅ Unwrap check complete"
+
+# Run the demo (builds, starts daemon, runs eval)
+demo:
+	bash scripts/demo.sh
+
+# Run eval harness against a running instance
+eval:
+	bash eval/run.sh
+
+# Smoke test: build release, start daemon, verify basic functionality, stop
+smoke:
+	bash scripts/smoke.sh
+
+# Run Criterion benchmarks
+bench:
+	cargo bench -p maestro-core
 
 # Full CI check
 ci: fmt-check clippy test check-unwraps

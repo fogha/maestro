@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Maestro Contributors"]
 description = "Core types and configuration for Maestro LLM control plane"
-repository = "https://github.com/yourusername/maestro"
+repository = "https://github.com/fogha/maestro"
 keywords = ["llm", "inference", "orchestration", "local"]
 categories = ["command-line-utilities", "development-tools"]
 
@@ -22,8 +22,14 @@ async-stream = "0.3"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 parking_lot = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 futures-util = "0.3"
 axum = "0.8"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "hot_path"
+harness = false

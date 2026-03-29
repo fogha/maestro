@@ -5,8 +5,11 @@
 
 pub mod engine;
 pub mod errors;
+pub mod eviction;
 pub mod metrics;
+pub mod model_store;
 pub mod planner;
+pub mod priority;
 pub mod resource;
 pub mod trace;
 
@@ -38,6 +41,15 @@ pub struct Config {
     /// Optional: override resource-monitor thresholds (yellow/red pressure).
     #[serde(default)]
     pub resource: Option<ResourceConfig>,
+    /// Optional: model residency configuration.
+    #[serde(default)]
+    pub residency: Option<ResidencyTomlConfig>,
+    /// Optional: additional engine backends beyond the primary `[engine]`.
+    #[serde(default)]
+    pub engines: Vec<ExtraEngineConfig>,
+    /// Optional: model-to-engine routing rules.
+    #[serde(default)]
+    pub routing: Vec<RoutingRule>,
 }
 
 /// `[server]` — HTTP bind address.
@@ -91,6 +103,30 @@ pub struct ResourceConfig {
     pub swap_rising_threshold_mb: Option<i64>,
 }
 
+/// `[residency]` — optional overrides for model residency behaviour.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ResidencyTomlConfig {
+    pub max_resident_models: Option<usize>,
+    pub max_resident_mb: Option<u64>,
+    pub idle_timeout_secs: Option<u64>,
+}
+
+/// `[[engines]]` — additional engine backends beyond the primary `[engine]`.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ExtraEngineConfig {
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+    pub timeout_ms: Option<u64>,
+}
+
+/// `[[routing]]` — maps a model name to a specific engine.
+#[derive(Debug, Deserialize, Clone)]
+pub struct RoutingRule {
+    pub model: String,
+    pub engine: String,
+}
+
 impl Config {
     /// Load config from a TOML file.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
@@ -110,10 +146,12 @@ impl Config {
             errors.push("server.port must be between 1 and 65535".to_string());
         }
 
-        let implemented_engines = ["ollama", "fake"];
-        let planned_engines = ["llama_cpp", "vllm", "lazy"];
-        let all_engines: Vec<&str> = implemented_engines
+        let production_engines = ["ollama", "llama_cpp"];
+        let test_engines = ["fake"];
+        let planned_engines = ["vllm", "lazy"];
+        let all_engines: Vec<&str> = production_engines
             .iter()
+            .chain(test_engines.iter())
             .chain(planned_engines.iter())
             .copied()
             .collect();
@@ -125,7 +163,7 @@ impl Config {
         }
         if planned_engines.contains(&self.engine.kind.as_str()) {
             errors.push(format!(
-                "engine.kind '{}' is recognized but not yet implemented. Use 'ollama' or 'fake'",
+                "engine.kind '{}' is recognized but not yet implemented. Use 'ollama' or 'llama_cpp'",
                 self.engine.kind,
             ));
         }
@@ -154,6 +192,37 @@ impl Config {
 
         if self.scheduler.max_active_streams == 0 {
             errors.push("scheduler.max_active_streams must be > 0".to_string());
+        }
+
+        for (i, extra) in self.engines.iter().enumerate() {
+            if extra.name.is_empty() {
+                errors.push(format!("engines[{i}].name cannot be empty"));
+            }
+            if !all_engines.contains(&extra.kind.as_str()) {
+                errors.push(format!(
+                    "engines[{i}].kind '{}' is not valid. Must be one of: {:?}",
+                    extra.kind, all_engines
+                ));
+            }
+            if extra.base_url.is_empty() {
+                errors.push(format!("engines[{i}].base_url cannot be empty"));
+            }
+        }
+
+        let mut known_engines: Vec<String> = vec![self.engine.kind.clone()];
+        for extra in &self.engines {
+            known_engines.push(extra.name.clone());
+        }
+        for (i, rule) in self.routing.iter().enumerate() {
+            if rule.model.is_empty() {
+                errors.push(format!("routing[{i}].model cannot be empty"));
+            }
+            if !known_engines.contains(&rule.engine) {
+                errors.push(format!(
+                    "routing[{i}].engine '{}' is not a registered engine. Known: {:?}",
+                    rule.engine, known_engines
+                ));
+            }
         }
 
         errors

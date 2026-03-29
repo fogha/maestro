@@ -23,6 +23,9 @@ impl Engine for FakeEngine {
             streaming: true,
             cooperative_cancel: true,
             model_mgmt: false,
+            supports_beneficial_parallelism: false,
+            supports_cross_model_concurrency: false,
+            reports_loaded_models: false,
         }
     }
 
@@ -69,6 +72,7 @@ mod tests {
                 content: content.to_string(),
             }],
             max_new_tokens: max_tokens,
+            sampling: SamplingParams::default(),
         }
     }
 

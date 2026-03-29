@@ -1,226 +1,213 @@
 # Maestro
 
-**Maestro** is a **local-first LLM control plane**: a small daemon that sits in front of inference backends (Ollama first) and makes local inference feel **cloud-like**—safe, explainable, observable, and stable under real laptop constraints.
+**Maestro** is a local-first LLM control plane. It sits between your applications and inference engines (Ollama, llama.cpp) and makes local AI feel production-grade — safe, observable, and stable under real laptop constraints.
 
-Maestro does **not** replace inference runtimes. It controls them.
-
-**Core outcomes:**
-- Your machine stays responsive under load (no “swap death”)
-- Streaming feels smooth (fast TTFT, stable output)
-- Cancelling a request actually cancels the work
-- You can explain *why* Maestro behaved a certain way
-- You can swap engines without rewriting the control plane
-
----
-
-## Why Maestro exists
-
-Local LLM usage is exploding, but local inference is fragile:
-
-- One accidental long prompt + large output can push a laptop into swap and make everything unusable.
-- Concurrency is chaotic: two generations at once can freeze the system.
-- “Cancel” often only cancels the client, not the compute.
-- Debugging performance issues is guesswork (no traces, no pressure signal, no reason codes).
-- Each runtime has different streaming formats and failure behavior.
-
-Cloud serving stacks solve this with control planes (schedulers, quotas, observability).  
-Maestro brings those fundamentals to **everyday machines**.
-
----
-
-## What Maestro is (and isn’t)
-
-### ✅ Maestro is
-A **control plane** for local LLM inference that provides:
-
-- **Stable API** for apps/tools (OpenAI-ish streaming endpoints)
-- **LLM-aware planning** (token budgets, complexity heuristics, safe mode)
-- **Backpressure** (bounded concurrency + bounded queue)
-- **Cancellation semantics** (disconnect → stop work, free resources)
-- **Explainability** (reason codes + request traces)
-- **Observability** (metrics + status snapshots)
-- **Evaluation harness** (prove smoothness with tests: TTFT, cancels, overload)
-
-### ❌ Maestro is not
-Maestro does **not**:
-- Implement inference kernels (attention, KV cache, CUDA kernels)
-- Replace runtimes like Ollama / llama.cpp / vLLM / TensorRT-LLM
-- Train or fine-tune models
-- Dictate model formats (GGUF / safetensors) or quantization details (engine territory)
-- Aim to be a multi-GPU distributed serving platform (v1)
-
----
-
-## The boundary (simple rule)
-
-**Engines produce tokens. Maestro decides when, how many, and under what conditions token generation is allowed.**
-
-- Engine = “run the model”
-- Maestro = “protect the machine, schedule work, normalize streams, explain decisions”
-
----
-
-## LLM-aware orchestration (Maestro’s “brain”)
-
-Maestro is engine-agnostic, but **LLM-aware**. It uses LLM-shaped signals to make decisions:
-
-- **Token-aware budgeting**
-  - estimate prompt size (tokens/chars)
-  - clamp output caps (`max_new_tokens`) safely
-  - handle truncation intentionally with reason codes
-
-- **Complexity-aware routing (policy)**
-  - choose a “plan” based on prompt shape (chat vs code vs long context)
-  - tighten caps under pressure
-  - optionally select between small vs large default models
-
-- **Fallback planning**
-  - bounded retries when the engine fails
-  - optional fallback to a safer plan (smaller output, stricter caps)
-
-- **Normalized streaming**
-  - different engines stream differently; Maestro presents one consistent stream model
-
-- **LLM observability**
-  - TTFT (time-to-first-token) estimate
-  - tokens/sec estimate
-  - cancel success
-  - truncation / safe-mode activations
-  - fallback counts
-
-Maestro does not do kernels—it does the control logic *around* kernels.
-
----
-
-## Features
-
-### Streaming API
-- token/chunk streaming responses
-- OpenAI-ish endpoint naming (adapted for local)
-
-### Cancellation that matters
-- client disconnect triggers cancellation
-- cancellation recorded in trace (soft vs hard cancel capabilities per engine)
-
-### Backpressure + bounded queue
-- concurrency capped by a semaphore
-- queue bounded; overload returns **429**, not machine meltdown
-
-### Safe Mode (resource-aware)
-- reads a local resource snapshot (macOS-first)
-- under rising swap / low memory, Maestro tightens caps and concurrency
-
-### Explainability
-- `x-maestro-trace-id`
-- `x-maestro-mode`: `normal | safe`
-- `x-maestro-reasons`: reason codes like `SWAP_RISING,MEM_LOW,CAP_CLAMPED`
-- `GET /trace/{id}` shows snapshot → plan → outcome
-
-### Observability
-- `/status`: resource snapshot + pressure signal + queue state
-- `/metrics`: Prometheus counters/gauges/histograms
-
-### Evaluation harness
-- prompt suites + load scripts
-- burst tests, cancellation tests, safe-mode tests
-- compare behavior across engines
-
----
-
-## Project layout
+Maestro does **not** run models. It controls the engines that do.
 
 ```
-/maestro
-├── Cargo.toml
-├── Readme.md
-├── maestro.toml                  # local config (usually gitignored)
-├── configs/
-│   └── maestro.example.toml      # checked-in template
-├── crates/
-│   ├── maestro-core/             # config, planning primitives, shared types
-│   ├── maestrod/                 # daemon (Axum server, scheduler, policies)
-│   ├── maestroctl/               # CLI (validate, trace, status, etc.)
-│   └── maestro-engine-ollama/     # adapter (optional crate if you split it)
-├── docs/                         # design notes, ADRs, diagrams
-├── eval/                         # prompt suites + results
-└── scripts/                      # smoke tests, load tests
+Your app  ──HTTP──▸  Maestro  ──▸  Ollama / llama.cpp  ──▸  Model
+                    (schedule,     (run inference)
+                     protect,
+                     observe)
 ```
+
+## Why
+
+Running LLMs locally is fragile in ways that are invisible until they hurt:
+
+- One long generation can push your machine into swap and freeze everything.
+- Two concurrent requests can compete for the same GPU/memory and crash.
+- "Cancel" in your UI cancels the HTTP request but the GPU keeps working.
+- There's no way to know why a response was slow (cold start? memory pressure? queue wait?).
+- Switching between Ollama and llama.cpp means rewriting your client code.
+
+Cloud LLM platforms solve all of this with control planes. Maestro brings that to your laptop.
+
+## What you get
+
+- **Drop-in OpenAI API** — `/v1/chat/completions` and `/v1/models`, works with any OpenAI-compatible client
+- **Machine protection** — memory/swap monitoring, safe mode under pressure, automatic token clamping
+- **Scheduling** — priority queue (critical/high/normal), bounded concurrency, backpressure with 429s
+- **Model management** — warm/cold tracking, LRU eviction, VRAM budgeting, cold start detection
+- **Explainability** — every response includes `x-maestro-*` headers explaining what Maestro did and why
+- **Observability** — Prometheus metrics, request traces, time-to-first-token histograms
+- **Engine abstraction** — swap between Ollama and llama.cpp without changing client code
+- **Multi-engine routing** — route different models to different backends
 
 ---
 
-## Quickstart (macOS)
+## Quickstart
 
-### 1) Install prerequisites
-
-**Xcode command line tools**
-```bash
-xcode-select --install
-```
-
-**Rust**
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup update
-```
-
-### 2) Install and run Ollama (engine)
+**Prerequisites:** [Rust toolchain](https://rustup.rs) and [Ollama](https://ollama.com) with at least one model pulled.
 
 ```bash
-ollama --version
-curl http://127.0.0.1:11434/api/tags
+# Pull a model (if you haven't already)
 ollama pull llama3.2:3b
-```
 
-### 3) Configure Maestro
-
-```bash
+# Clone, build, and start
+git clone https://github.com/fogha/maestro.git
+cd maestro
+cargo build --release
 cp configs/maestro.example.toml maestro.toml
+./target/release/maestrod --config maestro.toml
 ```
 
-### 4) Validate config
+Maestro is now running on `http://127.0.0.1:8080`. Try it:
 
 ```bash
-cargo run -p maestroctl -- validate --config maestro.toml
+# List available models
+curl -s http://127.0.0.1:8080/v1/models | python3 -m json.tool
+
+# Chat (streaming)
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"llama3.2:3b","messages":[{"role":"user","content":"Hello!"}],"max_tokens":100}'
+
+# See what Maestro decided and why
+curl -s http://127.0.0.1:8080/status | python3 -m json.tool
 ```
 
-### 5) Run the daemon
+### Install globally
 
 ```bash
-cargo run -p maestrod -- --config maestro.toml
+make install
+# Installs maestrod and maestroctl to ~/.cargo/bin
 ```
 
-### 6) Sanity check endpoints
+---
 
-```bash
-curl http://127.0.0.1:8080/health
-curl http://127.0.0.1:8080/version
-curl http://127.0.0.1:8080/status
-curl http://127.0.0.1:8080/metrics
+## Using Maestro as a drop-in
+
+Maestro speaks the OpenAI API. Any tool that lets you set a custom base URL works without changes.
+
+### Python (openai SDK)
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8080/v1",
+    api_key="unused",
+)
+
+for m in client.models.list():
+    print(m.id)
+
+stream = client.chat.completions.create(
+    model="llama3.2:3b",
+    messages=[{"role": "user", "content": "Hello!"}],
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="")
 ```
 
-### 7) Make a streaming request
+### curl
 
 ```bash
 curl -N http://127.0.0.1:8080/v1/chat/completions \
-  -H 'content-type: application/json' \
-  -d '{"prompt":"Write 3 bullet points about local LLMs.","max_new_tokens":128}'
+  -H 'Content-Type: application/json' \
+  -d '{"model":"llama3.2:3b","messages":[{"role":"user","content":"Hello!"}],"max_tokens":128}'
 ```
 
-### 8) Test cancellation
+### Continue (VS Code)
 
-Run the request again and hit `Ctrl+C` mid-stream.
-Expected:
+```json
+{
+  "models": [{
+    "provider": "openai",
+    "title": "Maestro",
+    "model": "llama3.2:3b",
+    "apiBase": "http://127.0.0.1:8080/v1",
+    "apiKey": "unused"
+  }]
+}
+```
 
-* stream stops quickly
-* cancellation is recorded (trace + metric)
+### Open WebUI
+
+Set the OpenAI API base URL to `http://127.0.0.1:8080/v1` in Settings → Connections. The `/v1/models` endpoint populates the model picker automatically.
+
+### Any OpenAI-compatible tool
+
+```bash
+export OPENAI_API_BASE=http://127.0.0.1:8080/v1
+export OPENAI_API_KEY=unused
+```
+
+---
+
+## maestroctl
+
+A CLI for inspecting a running Maestro daemon.
+
+```bash
+maestroctl health                          # liveness check
+maestroctl status                          # engines, models, pressure, scheduler
+maestroctl models                          # list available models
+maestroctl metrics                         # Prometheus metrics dump
+maestroctl trace <trace-id>                # fetch a request trace
+maestroctl validate --config maestro.toml  # validate config without starting
+
+# Point at a different daemon
+maestroctl --url http://192.168.1.10:8080 status
+
+# Or use an env var
+MAESTRO_URL=http://192.168.1.10:8080 maestroctl status
+```
+
+---
+
+## HTTP API
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/health` | GET | Liveness probe (`{"status":"ok"}`) |
+| `/version` | GET | Daemon version |
+| `/status` | GET | Engines, models, pressure, scheduler snapshot |
+| `/metrics` | GET | Prometheus exposition format |
+| `/v1/models` | GET | Available models (OpenAI format) |
+| `/v1/chat/completions` | POST | Streaming chat (OpenAI format) |
+| `/trace/{id}` | GET | Request trace by ID |
+
+### Request format
+
+```json
+{
+  "model": "llama3.2:3b",
+  "messages": [
+    {"role": "system", "content": "You are helpful."},
+    {"role": "user", "content": "Hello!"}
+  ],
+  "max_tokens": 256,
+  "temperature": 0.7,
+  "top_p": 0.9,
+  "stop": ["\n\n"],
+  "stream": true
+}
+```
+
+### Response headers
+
+Every streaming response includes headers explaining Maestro's decisions:
+
+| Header | Example | Meaning |
+|---|---|---|
+| `x-maestro-trace-id` | `trc_abc123` | Unique ID — pass to `/trace/{id}` for full details |
+| `x-maestro-mode` | `normal` / `safe` | Whether safe mode was active |
+| `x-maestro-reasons` | `MEM_LOW,CAP_CLAMPED` | Why Maestro made specific decisions |
+| `x-maestro-priority` | `high` | Priority tier (set via `X-Maestro-Priority` header or auto-classified) |
+| `x-maestro-model-state` | `hot` / `cold_start` | Whether the model was already loaded |
+| `x-first-chunk-ms` | `342` | Time to first token in milliseconds |
 
 ---
 
 ## Configuration
 
-Maestro uses a TOML config.
+See [`configs/maestro.example.toml`](configs/maestro.example.toml) for a fully annotated reference.
 
-### Minimal example
+### Minimal config
 
 ```toml
 [server]
@@ -242,168 +229,239 @@ max_active_streams = 1
 max_queue = 16
 ```
 
-### Validation rules (v1)
+### Multi-engine routing
 
-* port must be 1–65535
-* engine.kind must be supported
-* engine.base_url and engine.model must be non-empty
-* max tokens/limits must be positive
-* default max cannot exceed hard max
-* max_active_streams must be >= 1
-* max_queue must be >= 0 (or >=1 depending on policy)
+```toml
+[engine]
+kind = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "llama3.2:3b"
 
----
+[[engines]]
+name = "llama_cpp"
+kind = "llama_cpp"
+base_url = "http://127.0.0.1:8081"
 
-## HTTP API
+[[routing]]
+model = "codellama:7b"
+engine = "llama_cpp"
+```
 
-### Endpoints
+### Model residency
 
-* `GET /health`
-* `GET /version`
-* `GET /status` — resource snapshot + pressure signal + queue state
-* `GET /metrics` — Prometheus metrics
-* `POST /v1/chat/completions` — streaming inference
-* `GET /trace/{id}` — request trace
+```toml
+[residency]
+max_resident_models = 3
+max_resident_mb = 8192
+idle_timeout_secs = 300
+```
 
-### Response headers (explainability)
+### Resource thresholds
 
-* `x-maestro-trace-id`: trace id for debugging
-* `x-maestro-mode`: `normal | safe`
-* `x-maestro-reasons`: comma-separated reason codes
+```toml
+[resource]
+yellow_mem_available_mb = 2000
+red_mem_available_mb = 500
 
----
-
-## Reason codes (examples)
-
-Reason codes are stable, searchable labels explaining decisions:
-
-* `MEM_LOW`
-* `SWAP_RISING`
-* `CAP_CLAMPED`
-* `QUEUE_FULL`
-* `ENGINE_UNAVAILABLE`
-* `ENGINE_NO_HARD_CANCEL`
-* `FALLBACK_ATTEMPTED`
+[planner]
+safe_mode_mem_available_mb = 1500
+safe_mode_token_clamp_factor = 0.5
+```
 
 ---
 
-## Metrics (examples)
+## How Maestro works
 
-Typical metrics (names may evolve):
+### Request lifecycle
 
-* `requests_total`
-* `requests_inflight`
-* `queue_depth`
-* `cancellations_total`
-* `fallback_total`
-* `engine_errors_total{code="..."}`
-* `ttft_ms_bucket` (rough estimate)
-* `tokens_out_total` (optional)
+1. **Request arrives** at `/v1/chat/completions`
+2. **Validation** — check message format, prompt size, token limits
+3. **Priority classification** — from header or auto-classified by prompt length
+4. **Admission** — if all stream slots are busy, enqueue in priority queue (or 429 if queue full)
+5. **Planning** — planner checks memory pressure, decides mode (normal/safe), clamps tokens if needed
+6. **Model residency** — check if model is hot (loaded) or cold (needs loading), record cold starts
+7. **Engine dispatch** — route to correct engine via registry, start streaming
+8. **Streaming** — SSE tokens flow back through Maestro with cancellation support
+9. **Recording** — trace record saved with timings, token counts, reason codes, outcome
+
+### Pressure levels
+
+| Level | Meaning | Behavior |
+|---|---|---|
+| **Green** | Plenty of memory | Normal operation |
+| **Yellow** | Memory getting low or swap rising | Warning state, monitored closely |
+| **Red** | Critical memory shortage | Safe mode: clamp tokens, reject heavy requests |
+
+### Reason codes
+
+Stable labels attached to responses explaining decisions:
+
+| Code | Meaning |
+|---|---|
+| `MEM_LOW` | Available memory below threshold |
+| `SWAP_RISING` | Swap usage increasing |
+| `CAP_CLAMPED` | Token cap reduced by safe mode |
+| `QUEUE_FULL` | Request queue at capacity |
+| `ENGINE_UNAVAILABLE` | Engine process unreachable |
+| `ENGINE_NO_HARD_CANCEL` | Engine doesn't support cooperative cancel |
+| `FALLBACK_ATTEMPTED` | Retry after engine failure |
+| `HEAVY_REQUEST_REJECTED` | Request too heavy under pressure |
+| `MODEL_COLD_START` | Model was not resident in memory |
+| `RESIDENCY_EVICTION` | Model evicted due to residency policy |
 
 ---
 
-## Development workflow
+## Metrics
 
-### Quick commands
+Exposed at `/metrics` in Prometheus format. Scrape with Prometheus/Grafana or read with `maestroctl metrics`.
 
-We provide a `Makefile` with common development tasks:
+| Metric | Type | Description |
+|---|---|---|
+| `maestro_requests_total` | counter | Total requests by result (`ok`, `rejected`, `attempted`) |
+| `maestro_requests_inflight` | gauge | Currently active streams |
+| `maestro_queue_depth` | gauge | Requests waiting in priority queue |
+| `maestro_ttft_ms` | histogram | Time to first token |
+| `maestro_stream_duration_ms` | histogram | Total stream duration |
+| `maestro_request_overhead_ms` | histogram | Maestro's own overhead before engine call |
+| `maestro_tokens_out_total` | counter | Total tokens streamed |
+| `maestro_model_cold_starts_total` | counter | Cold start model loads |
+| `maestro_models_resident` | gauge | Currently loaded models |
+| `maestro_safe_mode_activations_total` | counter | Safe mode activations |
+| `maestro_priority_dispatches_total` | counter | Dispatches by priority tier |
+| `maestro_cancellations_total` | counter | Cancellations by outcome |
+| `maestro_fallback_total` | counter | Fallback retry attempts |
+| `maestro_engine_errors_total` | counter | Engine errors by code |
+
+---
+
+## Supported engines
+
+| Engine | Capabilities |
+|---|---|
+| **Ollama** | Streaming, cooperative cancel, model management, loaded model reporting |
+| **llama.cpp** (server mode) | SSE streaming, beneficial parallelism |
+
+Adding a new engine means implementing the `Engine` trait in `maestro-core` — see `engine/ollama.rs` for reference.
+
+---
+
+## Project layout
+
+```
+maestro/
+  Cargo.toml                    # workspace root
+  Makefile                      # fmt, clippy, test, build, install, bench, demo, smoke, ci
+  configs/
+    maestro.example.toml        # annotated example config
+  crates/
+    maestro-core/               # shared library — config, engine trait, planning, metrics
+      src/engine/
+        mod.rs                  # Engine trait + stream types
+        ollama.rs               # Ollama adapter (NDJSON streaming)
+        llamacpp.rs             # llama.cpp adapter (SSE streaming)
+        fake.rs                 # deterministic engine for tests
+        registry.rs             # multi-engine routing
+      src/
+        planner.rs              # LLM-aware execution planner
+        resource.rs             # memory/swap monitor (macOS + Linux)
+        model_store.rs          # model residency + lifecycle tracking
+        eviction.rs             # LRU and idle eviction
+        priority.rs             # priority queue + auto-classification
+        metrics.rs              # Prometheus metrics registry
+        trace.rs                # request trace store + reason codes
+        errors.rs               # structured error types
+      benches/
+        hot_path.rs             # Criterion benchmarks
+    maestrod/                   # HTTP daemon (Axum)
+    maestroctl/                 # CLI (health, status, models, metrics, trace, validate)
+  eval/
+    run.sh                      # acceptance test harness (9 scenario packs)
+  scripts/
+    demo.sh                     # one-command demo with Ollama
+    smoke.sh                    # automated binary smoke test
+```
+
+---
+
+## Development
 
 ```bash
-# Run all checks (format, clippy, tests)
-make all
-
-# Format code
-make fmt
-
-# Run clippy with warnings as errors
-make clippy
-
-# Run tests
-make test
-
-# Build all crates
-make build
-
-# Pre-commit checks (format + clippy + tests)
-make pre-commit
-
-# Full CI check (includes format verification and unwrap checking)
-make ci
+make all          # format + clippy + test
+make ci           # full CI (fmt check, clippy, test, unwrap check)
+make bench        # Criterion benchmarks for hot paths
+make smoke        # build release, start daemon, verify endpoints, tear down
+make demo         # full demo with Ollama + eval harness
+make install      # install maestrod + maestroctl to ~/.cargo/bin
 ```
 
 ### Code standards
 
-**See [BEST_PRACTICES.md](BEST_PRACTICES.md)** for detailed coding standards including:
+See [BEST_PRACTICES.md](BEST_PRACTICES.md) for full coding standards. Key rules:
 
-- **Unwrap discipline**: No `.unwrap()` in production code (use `.expect()` with messages or `?`)
-- **Error handling**: `thiserror` for libraries, `anyhow` for applications
-- **Clippy compliance**: Code must pass `cargo clippy -- -D warnings`
-- **Zero-cost abstractions**: Prefer iterators and closures over manual loops
-- **No unsafe code** (currently zero unsafe blocks in codebase)
-
-### Manual commands
-
-```bash
-# Build
-cargo build
-
-# Test
-cargo test
-
-# Format & lint
-cargo fmt
-cargo clippy -- -D warnings
-
-# Check for unwraps in production code
-make check-unwraps
-```
+- No `.unwrap()` in production code — use `.expect()` or `?`
+- `thiserror` for libraries, `anyhow` for applications
+- `cargo clippy -- -D warnings` must pass
+- Zero unsafe code
 
 ---
 
-## Roadmap (incremental)
+## Architecture
 
-**Milestone A (first demo)**
-
-* config validate + daemon boot
-* fake streaming endpoint + cancellation
-* bounded queue + 429 overload
-* `/status` + `/metrics`
-* traces + reason codes
-
-**Milestone B (engine integration)**
-
-* Ollama adapter with real streaming
-* failure handling when engine is down
-* basic evaluation harness
-
-**Milestone C (LLM-aware planner)**
-
-* safe mode thresholds wired to policies
-* prompt complexity heuristics
-* plan explainability via headers + trace
-
-**Milestone D (engine-agnostic proof)**
-
-* add a second adapter (llama.cpp server or vLLM OpenAI server)
-* ensure planner/scheduler unchanged
+```
+┌─────────────────────────────────────────────────────────┐
+│                    Client / Tool                         │
+│         (curl, Python, Continue, Open WebUI)             │
+└────────────────────────┬────────────────────────────────┘
+                         │ HTTP + SSE
+┌────────────────────────▼────────────────────────────────┐
+│                      maestrod                            │
+│                                                          │
+│  ┌────────────┐  ┌────────────┐  ┌───────────────────┐  │
+│  │  Admission  │  │  Priority   │  │ Resource Monitor  │  │
+│  │  (validate, │──│  Queue +    │  │ (mem, swap,       │  │
+│  │   limits)   │  │  Semaphore  │  │  pressure level)  │  │
+│  └──────┬─────┘  └──────┬─────┘  └─────────┬─────────┘  │
+│         │               │                   │            │
+│  ┌──────▼───────────────▼───────────────────▼─────────┐  │
+│  │                    Planner                          │  │
+│  │  (safe mode, token clamping, heavy request reject)  │  │
+│  └──────────────────────┬─────────────────────────────┘  │
+│                         │                                │
+│  ┌──────────────────────▼─────────────────────────────┐  │
+│  │                  Model Store                        │  │
+│  │       (hot/cold/warming, LRU eviction, budget)      │  │
+│  └──────────────────────┬─────────────────────────────┘  │
+│                         │                                │
+│  ┌──────────────────────▼─────────────────────────────┐  │
+│  │               Engine Registry                       │  │
+│  │  ┌──────────┐  ┌───────────┐  ┌──────────────────┐ │  │
+│  │  │  Ollama   │  │ llama.cpp │  │  (future engines) │ │  │
+│  │  └──────────┘  └───────────┘  └──────────────────┘ │  │
+│  └────────────────────────────────────────────────────┘  │
+│                                                          │
+│  ┌────────────────────────────────────────────────────┐  │
+│  │            Trace Store + Metrics                    │  │
+│  │    (reason codes, timings, Prometheus counters)      │  │
+│  └────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────┘
+```
 
 ---
 
 ## Contributing
 
-Contributions welcome:
+Contributions welcome. Some high-value areas:
 
-* engine adapters
-* better cancellation integration
-* improved resource monitors (Linux/Windows)
-* better eval harness + dashboards
-* docs and demos
+- Engine adapters (vLLM, SGLang, TensorRT-LLM)
+- Resource monitors (Linux PSI, Windows)
+- Grafana dashboard templates
+- Documentation and examples
 
-Expectations:
+Before submitting:
 
-* keep APIs stable
-* add tests for behavior
-* document engine differences in traces/ADRs
+- Run `make ci` — must pass
+- Add tests for new behavior
+- Keep the OpenAI API contract stable
 
 ---
 
@@ -411,8 +469,7 @@ Expectations:
 
 Licensed under either of
 
-* Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-* MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option.
-

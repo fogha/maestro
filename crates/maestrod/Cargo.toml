@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Maestro Contributors"]
 description = "Maestro daemon - LLM control plane for local inference"
-repository = "https://github.com/yourusername/maestro"
+repository = "https://github.com/fogha/maestro"
 keywords = ["llm", "inference", "server", "daemon"]
 categories = ["command-line-utilities", "web-programming::http-server"]
 
