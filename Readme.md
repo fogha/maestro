@@ -1,6 +1,6 @@
 <p align="center">
   <strong>Maestro</strong><br>
-  Run multiple AI agents locally — without killing your machine.
+  The control plane for local LLM inference.
 </p>
 
 <p align="center">
@@ -10,24 +10,19 @@
 </p>
 
 <p align="center">
-  Maestro is a local LLM control plane for <strong>multi-agent workloads</strong>.<br>
-  When five agents hit your local GPU simultaneously, Maestro queues them by priority,<br>
-  protects system memory, cancels cleanly, and keeps the rest of your machine responsive.
+  Inference engines (Ollama, llama.cpp, embedded GGUF) handle tokens.<br>
+  Maestro handles <strong>everything else</strong>: scheduling, priority, backpressure, cancellation,<br>
+  resource protection, and observability — for any engine, any model, any workload.
 </p>
 
 ```
-Agent 1 ─┐
-Agent 2 ─┤                                          ┌─ Ollama / llama.cpp (GPU)
-Agent 3 ─┼──HTTP──▶  Maestro  ──priority queue──▶  │
-Agent 4 ─┤           (schedule,                     └─ llama.cpp server  (CPU fallback)
-Agent 5 ─┘            protect,
-                       observe)
+Your app ──HTTP──▶  Maestro           ──▶  Ollama / llama.cpp / native
+                    ├ schedule              (inference engine — unchanged)
+                    ├ prioritise
+                    ├ protect memory
+                    ├ cancel cleanly
+                    └ observe & trace
 ```
-
-> **Not what you need?** If you want to casually chat with a single model,
-> [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.ai) are simpler choices.
-> Maestro is for builders running agents programmatically who need request orchestration,
-> backpressure, and observability.
 
 ---
 
@@ -39,17 +34,22 @@ Agent 5 ─┘            protect,
 
 ## Why
 
-Running LLMs locally is fragile in ways that are invisible until they hurt:
+A control plane is the layer in a system that makes decisions — about routing, scheduling, admission, and health — so the components it governs don't have to. Cloud providers have had one for LLM inference from day one.
 
-| Problem | What happens |
+Local inference doesn't. The result is fragile in ways that are invisible until they hurt:
+
+| Gap | What happens without a control plane |
 |---|---|
-| **Swap death** | One long generation pushes your machine into swap — everything freezes |
-| **Chaotic concurrency** | Two requests fight for the same GPU memory and crash |
-| **Phantom GPU work** | Cancelling in your UI cancels HTTP, but the GPU keeps churning |
-| **No explainability** | A response is slow and you have no idea why — cold start? pressure? queue? |
-| **Engine lock-in** | Switching from Ollama to llama.cpp means rewriting client code |
+| **No admission control** | Any request hits the GPU immediately — two simultaneous prompts fight for memory and crash |
+| **No resource awareness** | One long generation pushes the machine into swap; everything freezes for minutes |
+| **No real cancellation** | Closing your UI drops the HTTP connection, but the GPU keeps churning the full generation |
+| **No scheduling** | All requests are equal; a 50-token ping waits behind an hour-long batch job |
+| **No observability** | A response is slow and you have no idea why — cold start? pressure? queue? engine crash? |
+| **No engine abstraction** | Switching from Ollama to llama.cpp means rewriting every client |
 
-Cloud LLM platforms solve all of this with control planes. **Maestro brings that to your laptop.**
+**Maestro is that control plane — for your laptop.**
+
+Running multiple models, multi-agent pipelines, and priority routing are natural consequences of having one. But a single app hitting a single model also benefits: cleaner cancellation, memory safety, and a trace for every request.
 
 ---
 
