@@ -163,8 +163,9 @@ pub trait Engine: Send + Sync {
     fn pull_model(
         &self,
         _model: &str,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>>
-    {
+    ) -> Pin<
+        Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>,
+    > {
         Box::pin(async { Err("not supported by this engine".to_string()) })
     }
 
@@ -270,5 +271,33 @@ mod tests {
             let tok = g.next_token();
             assert!(VOCAB.contains(&tok.as_str()), "unexpected token: {tok:?}");
         }
+    }
+}
+
+/// Shared test utilities for engine adapter tests.
+#[cfg(test)]
+pub(crate) mod test_helpers {
+    use super::*;
+    use axum::Router;
+
+    pub fn make_req(content: &str) -> ChatRequest {
+        ChatRequest {
+            model: "test-model".to_string(),
+            messages: vec![ChatMessage {
+                role: "user".to_string(),
+                content: content.to_string(),
+            }],
+            max_new_tokens: Some(10),
+            sampling: SamplingParams::default(),
+        }
+    }
+
+    pub async fn mock_server(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
     }
 }

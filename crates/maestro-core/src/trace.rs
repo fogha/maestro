@@ -174,6 +174,7 @@ mod tests {
         TraceRecord {
             trace_id: id.to_string(),
             created_at: "2026-03-23T12:00:00Z".to_string(),
+            model_name: "test-model".to_string(),
             request: RequestSummary {
                 prompt_chars: 42,
                 requested_max_new_tokens: Some(128),

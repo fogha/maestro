@@ -17,11 +17,11 @@ use tokio::sync::mpsc;
 /// All data fetched in one background poll cycle.  Returned via an mpsc channel
 /// so the HTTP work never blocks the keyboard-input arm of the event loop.
 struct PollData {
-    status:         Result<state::DaemonStatus,           String>,
-    models:         Result<Vec<state::ModelEntry>,        String>,
-    models_detail:  Result<Vec<state::ModelDetailEntry>,  String>,
-    traces:         Result<Vec<state::TraceEntry>,        String>,
-    metrics:        Result<state::MetricsSnapshot,        String>,
+    status: Result<state::DaemonStatus, String>,
+    models: Result<Vec<state::ModelEntry>, String>,
+    models_detail: Result<Vec<state::ModelDetailEntry>, String>,
+    traces: Result<Vec<state::TraceEntry>, String>,
+    metrics: Result<state::MetricsSnapshot, String>,
 }
 
 /// Fetch all status data concurrently (tokio::join!), then send the result
@@ -40,21 +40,31 @@ async fn poll_background(
         client::fetch_traces(&http, &base_url),
         client::fetch_metrics(&http, &base_url),
     );
-    let _ = tx.send(PollData { status, models, models_detail, traces, metrics });
+    let _ = tx.send(PollData {
+        status,
+        models,
+        models_detail,
+        traces,
+        metrics,
+    });
 }
 
 /// Apply a completed `PollData` batch to the app state.
 fn apply_poll(app: &mut App, data: PollData) {
     match data.status {
         Ok(s) => {
-            App::push_sample(&mut app.mem_history,  s.pressure.mem_available_mb);
+            App::push_sample(&mut app.mem_history, s.pressure.mem_available_mb);
             App::push_sample(&mut app.swap_history, s.pressure.swap_used_mb);
             app.status = Some(s);
             app.status_error = None;
         }
-        Err(e) => { app.status_error = Some(e); }
+        Err(e) => {
+            app.status_error = Some(e);
+        }
     }
-    if let Ok(models) = data.models { app.models = models; }
+    if let Ok(models) = data.models {
+        app.models = models;
+    }
     if let Ok(detail) = data.models_detail {
         // Clamp cursor to valid range when model list changes.
         if !detail.is_empty() && app.models_detail_cursor >= detail.len() {
@@ -62,21 +72,23 @@ fn apply_poll(app: &mut App, data: PollData) {
         }
         app.models_detail = detail;
     }
-    if let Ok(traces) = data.traces { app.recent_traces = traces; }
+    if let Ok(traces) = data.traces {
+        app.recent_traces = traces;
+    }
     if let Ok(snap) = data.metrics {
         let req_delta = snap.requests_total.saturating_sub(app.prev_requests_total);
         let tok_delta = snap.tokens_out_total.saturating_sub(app.prev_tokens_total);
         let tps = tok_delta / 3;
         app.prev_requests_total = snap.requests_total;
-        app.prev_tokens_total   = snap.tokens_out_total;
+        app.prev_tokens_total = snap.tokens_out_total;
         App::push_sample(&mut app.requests_history, req_delta);
-        App::push_sample(&mut app.tokens_history,   tok_delta);
-        App::push_sample(&mut app.tps_history,      tps);
+        App::push_sample(&mut app.tokens_history, tok_delta);
+        App::push_sample(&mut app.tps_history, tps);
         app.metrics_snapshot = Some(snap);
     }
 }
 
-use state::{App, ChatBubble, InputMode, Role, ViewMode, AUTO_MODEL};
+use state::{AUTO_MODEL, App, ChatBubble, InputMode, Role, ViewMode};
 
 pub async fn run(base_url: String) -> io::Result<()> {
     run_with_mode(base_url, ViewMode::Chat).await
@@ -118,14 +130,18 @@ async fn run_app(
         .build()
         .expect("failed to build chat HTTP client");
 
-    let (chat_tx,      mut chat_rx)      = mpsc::unbounded_channel::<client::ChatEvent>();
+    let (chat_tx, mut chat_rx) = mpsc::unbounded_channel::<client::ChatEvent>();
     let (poll_data_tx, mut poll_data_rx) = mpsc::unbounded_channel::<PollData>();
 
     // Kick off the first poll immediately in the background so the UI
     // isn't blank while we wait for the first 3-second tick.
-    tokio::spawn(poll_background(http.clone(), app.base_url.clone(), poll_data_tx.clone()));
+    tokio::spawn(poll_background(
+        http.clone(),
+        app.base_url.clone(),
+        poll_data_tx.clone(),
+    ));
 
-    let mut poll_ticker   = tokio::time::interval(Duration::from_secs(3));
+    let mut poll_ticker = tokio::time::interval(Duration::from_secs(3));
     poll_ticker.tick().await; // consume the immediate first tick
     // one poll is already in-flight; track so we don't pile up concurrent ones
     let mut poll_in_flight = true;
@@ -177,7 +193,6 @@ async fn run_app(
         }
     }
 }
-
 
 fn handle_chat_event(app: &mut App, ev: client::ChatEvent) {
     match ev {
@@ -236,8 +251,9 @@ fn handle_chat_event(app: &mut App, ev: client::ChatEvent) {
             if delta > 0 {
                 app.active_simulations += delta as usize;
             } else {
-                app.active_simulations =
-                    app.active_simulations.saturating_sub(delta.unsigned_abs() as usize);
+                app.active_simulations = app
+                    .active_simulations
+                    .saturating_sub(delta.unsigned_abs() as usize);
             }
         }
     }
@@ -255,8 +271,8 @@ async fn handle_key(
     }
 
     // ── Global tab switching ─────────────────────────────────────────────
-    // Ctrl+D / F2  → toggle Dashboard ↔ Chat
-    // m / F3       → Models tab (from any view)
+    // Ctrl+D / F2    → toggle Dashboard ↔ Chat
+    // Ctrl+M / F3    → Models tab (from any view)
     // Esc (in Models) → back to Chat
     let toggle_dashboard = (key.modifiers.contains(KeyModifiers::CONTROL)
         && key.code == KeyCode::Char('d'))
@@ -270,7 +286,10 @@ async fn handle_key(
         return;
     }
 
-    if key.code == KeyCode::Char('m') || key.code == KeyCode::F(3) {
+    // Ctrl+M / F3 → toggle Models tab from any view.
+    let open_models = key.code == KeyCode::F(3)
+        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('m'));
+    if open_models {
         app.view_mode = match app.view_mode {
             ViewMode::Models => ViewMode::Chat,
             _ => ViewMode::Models,
@@ -313,19 +332,30 @@ async fn handle_key(
                     // We just fire a request and ignore the stream output, but we need a dummy channel
                     // to consume the stream so it actually runs to completion.
                     let (dummy_tx, mut dummy_rx) = mpsc::unbounded_channel();
-                    
+
                     // Fire the request (simulation key is ephemeral, dummy_tx is discarded)
                     tokio::spawn(async move {
-                        client::stream_chat(&client, &base, "auto", messages, dummy_tx, "simulation".to_string()).await;
+                        client::stream_chat(
+                            &client,
+                            &base,
+                            "auto",
+                            messages,
+                            dummy_tx,
+                            "simulation".to_string(),
+                        )
+                        .await;
                     });
 
                     // Drain the dummy stream until done
                     while let Some(ev) = dummy_rx.recv().await {
-                        if matches!(ev, client::ChatEvent::Done(_) | client::ChatEvent::Error(_, _)) {
+                        if matches!(
+                            ev,
+                            client::ChatEvent::Done(_) | client::ChatEvent::Error(_, _)
+                        ) {
                             break;
                         }
                     }
-                    
+
                     let _ = tx.send(client::ChatEvent::SimulationUpdate(-1));
                 });
             }
@@ -458,42 +488,42 @@ async fn handle_chat_input(
         KeyCode::Backspace => {
             app.input.pop();
         }
-        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            match c {
-                'p' => {
-                    app.input_mode = InputMode::PullModel;
-                    app.pull_input.clear();
-                    app.model_op_status = None;
-                }
-                'l' => {
-                    let model = app.current_model().to_string();
-                    if model == AUTO_MODEL {
-                        app.model_op_status = Some("cannot load 'auto' — select a specific model".to_string());
-                    } else {
-                        app.model_op_status = Some(format!("loading {model}..."));
-                        let client = chat_http.clone();
-                        let base = app.base_url.clone();
-                        tokio::spawn(async move {
-                            let _ = client::load_model(&client, &base, &model).await;
-                        });
-                    }
-                }
-                'u' => {
-                    let model = app.current_model().to_string();
-                    if model == AUTO_MODEL {
-                        app.model_op_status = Some("cannot unload 'auto' — select a specific model".to_string());
-                    } else {
-                        app.model_op_status = Some(format!("unloading {model}..."));
-                        let client = chat_http.clone();
-                        let base = app.base_url.clone();
-                        tokio::spawn(async move {
-                            let _ = client::unload_model(&client, &base, &model).await;
-                        });
-                    }
-                }
-                _ => {}
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => match c {
+            'p' => {
+                app.input_mode = InputMode::PullModel;
+                app.pull_input.clear();
+                app.model_op_status = None;
             }
-        }
+            'l' => {
+                let model = app.current_model().to_string();
+                if model == AUTO_MODEL {
+                    app.model_op_status =
+                        Some("cannot load 'auto' — select a specific model".to_string());
+                } else {
+                    app.model_op_status = Some(format!("loading {model}..."));
+                    let client = chat_http.clone();
+                    let base = app.base_url.clone();
+                    tokio::spawn(async move {
+                        let _ = client::load_model(&client, &base, &model).await;
+                    });
+                }
+            }
+            'u' => {
+                let model = app.current_model().to_string();
+                if model == AUTO_MODEL {
+                    app.model_op_status =
+                        Some("cannot unload 'auto' — select a specific model".to_string());
+                } else {
+                    app.model_op_status = Some(format!("unloading {model}..."));
+                    let client = chat_http.clone();
+                    let base = app.base_url.clone();
+                    tokio::spawn(async move {
+                        let _ = client::unload_model(&client, &base, &model).await;
+                    });
+                }
+            }
+            _ => {}
+        },
         KeyCode::Up => {
             app.chat_scroll = app.chat_scroll.saturating_add(3);
             app.chat_pinned_to_bottom = false;

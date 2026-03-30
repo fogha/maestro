@@ -336,9 +336,7 @@ impl ModelStore {
                     // Prefer models with fewer active requests
                     score -= entry.active_requests as i64 * 15;
 
-                    if pressure_is_high
-                        && let Some(size) = entry.size_bytes
-                    {
+                    if pressure_is_high && let Some(size) = entry.size_bytes {
                         let gb = size / (1024 * 1024 * 1024);
                         score -= gb as i64 * 10;
                     }
@@ -526,7 +524,11 @@ mod tests {
         store.touch("a");
         let names = vec!["a".to_string(), "b".to_string()];
         let best = store.select_best_model(&names, false);
-        assert_eq!(best, Some("b".to_string()), "should prefer model with fewer active requests");
+        assert_eq!(
+            best,
+            Some("b".to_string()),
+            "should prefer model with fewer active requests"
+        );
     }
 
     #[test]
@@ -536,7 +538,11 @@ mod tests {
         store.set_hot("small", Some(1 * 1024 * 1024 * 1024));
         let names = vec!["big".to_string(), "small".to_string()];
         let best = store.select_best_model(&names, true);
-        assert_eq!(best, Some("small".to_string()), "should prefer smaller model under pressure");
+        assert_eq!(
+            best,
+            Some("small".to_string()),
+            "should prefer smaller model under pressure"
+        );
     }
 
     #[test]

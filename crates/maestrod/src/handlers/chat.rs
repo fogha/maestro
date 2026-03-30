@@ -4,8 +4,22 @@
 //!   1. **Validate** — check messages, prompt length
 //!   2. **Plan** — planner reads resource snapshot, produces ExecutionPlan
 //!   3. **Admit** — semaphore-based concurrency gate with bounded queue
-//!   4. **Stream** — peek first engine event (with retry), then SSE stream
+//!   4. **Dispatch** — stream (`stream: true`) → SSE;  buffer (`stream: false`) → JSON
 //!   5. **Record** — trace + metrics on completion, error, or cancellation
+//!
+//! # OpenAI SDK compatibility
+//!
+//! Any client that speaks the OpenAI chat-completions API works out of the box:
+//!
+//! ```python
+//! from openai import OpenAI
+//! client = OpenAI(base_url="http://localhost:8080/v1", api_key="not-required")
+//! # Non-streaming — returns a complete ChatCompletion object
+//! resp = client.chat.completions.create(model="auto", messages=[...])
+//! # Streaming — returns an iterator of ChatCompletionChunk objects
+//! for chunk in client.chat.completions.create(model="auto", messages=[...], stream=True):
+//!     print(chunk.choices[0].delta.content or "", end="", flush=True)
+//! ```
 
 use axum::{
     Json,
@@ -23,8 +37,8 @@ use maestro_core::engine::{
 use maestro_core::errors::{ErrorCode, MaestroError};
 use maestro_core::metrics::Metrics;
 use maestro_core::planner::PlannerInput;
-use maestro_core::resource::{PressureLevel, ResourceSnapshot};
 use maestro_core::priority::{self, PriorityTier};
+use maestro_core::resource::{PressureLevel, ResourceSnapshot};
 use maestro_core::trace::{
     CancelOutcome, ExecutionPlan, ReasonCode, RequestOutcome, RequestSummary, TraceRecord,
     TraceTiming,
@@ -195,10 +209,11 @@ pub async fn chat_completions(
 
     // ── 3. Admit (priority queue + semaphore) ─────────────────────
 
-    let permit = match acquire_permit(&state, &req, &plan, priority, &trace_id, start, &model_name).await {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    let permit =
+        match acquire_permit(&state, &req, &plan, priority, &trace_id, start, &model_name).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
 
     let queued_ms = if start.elapsed().as_millis() > 5 {
         Some(start.elapsed().as_millis() as u64)
@@ -221,14 +236,13 @@ pub async fn chat_completions(
     // and a CPU-tier engine is registered, requests are automatically rerouted
     // to the CPU engine so GPU work can still complete without OOM pressure.
 
-    let gpu_available_mb  = snapshot.gpu_available_mb.unwrap_or(u64::MAX);
-    let spill_threshold   = state.config.hardware_routing.gpu_spill_threshold_mb;
-    let gpu_inflight      = state.metrics.requests_inflight.get();
-    let gpu_max_active    = state.config.scheduler.max_active_streams;
+    let gpu_available_mb = snapshot.gpu_available_mb.unwrap_or(u64::MAX);
+    let spill_threshold = state.config.hardware_routing.gpu_spill_threshold_mb;
+    let gpu_inflight = state.metrics.requests_inflight.get();
+    let gpu_max_active = state.config.scheduler.max_active_streams;
 
-    let (active_engine, active_engine_name, did_cpu_spill) = state
-        .engine_registry
-        .resolve_for_hardware(
+    let (active_engine, active_engine_name, did_cpu_spill) =
+        state.engine_registry.resolve_for_hardware(
             &model_name,
             priority,
             gpu_available_mb,
@@ -268,7 +282,17 @@ pub async fn chat_completions(
     let sampling = req.sampling_params();
 
     let peek = match peek_engine_with_retry(
-        &active_engine, &state, &plan, &messages, &sampling, &cancel, &trace_id, &req, start, queued_ms, &model_name,
+        &active_engine,
+        &state,
+        &plan,
+        &messages,
+        &sampling,
+        &cancel,
+        &trace_id,
+        &req,
+        start,
+        queued_ms,
+        &model_name,
     )
     .await
     {
@@ -289,52 +313,105 @@ pub async fn chat_completions(
             .push(ReasonCode::EngineNoHardCancel);
     }
 
-    // ── 5. Build SSE response ───────────────────────────────────────
-
-    let sse_stream = build_sse_stream(
-        peek.first_event,
-        peek.engine_stream,
-        peek.first_chunk_ms,
-        queued_ms,
-        trace_id.clone(),
-        active_plan.clone(),
-        req.model.clone(),
-        req.messages,
-        effective_max,
-        state.metrics.clone(),
-        state.trace_store.clone(),
-        start,
-        model_name.clone(),
-    );
-
-    // Capture permit + drop_guard in stream so they stay alive until stream ends
-    let sse_stream = sse_stream.map(move |item| {
-        let _ = &permit;
-        let _ = &drop_guard;
-        item
-    });
-
-    let mut resp = Sse::new(sse_stream)
-        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
-        .into_response();
-
-    attach_explainability_headers(&mut resp, &trace_id, &active_plan, peek.first_chunk_ms);
-
     let model_state_str = if was_cold { "cold_start" } else { "hot" };
-    resp.headers_mut().insert(
-        "x-maestro-model-state",
-        model_state_str
-            .parse()
-            .expect("model state is valid header value"),
-    );
-    resp.headers_mut().insert(
-        "x-maestro-model",
-        model_name
-            .parse()
-            .expect("model name is valid header value"),
-    );
 
-    resp
+    // ── 5. Dispatch: streaming SSE or buffered JSON ──────────────────
+    //
+    // `stream: true`  → SSE, each token arrives as a `data:` event  (default
+    //                   for curl / TUI / custom integrations)
+    // `stream: false` → buffer all tokens, return a single JSON object
+    //                   compatible with the OpenAI `ChatCompletion` type
+    //                   (default for the OpenAI Python / JS SDK)
+
+    if req.stream != Some(false) {
+        // ── Streaming path ──────────────────────────────────────────
+
+        let sse_stream = build_sse_stream(
+            peek.first_event,
+            peek.engine_stream,
+            peek.first_chunk_ms,
+            queued_ms,
+            trace_id.clone(),
+            active_plan.clone(),
+            req.model.clone(),
+            req.messages,
+            effective_max,
+            state.metrics.clone(),
+            state.trace_store.clone(),
+            start,
+            model_name.clone(),
+        );
+
+        // Capture permit + drop_guard in stream so they stay alive until stream ends
+        let sse_stream = sse_stream.map(move |item| {
+            let _ = &permit;
+            let _ = &drop_guard;
+            item
+        });
+
+        let mut resp = Sse::new(sse_stream)
+            .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
+            .into_response();
+
+        attach_explainability_headers(&mut resp, &trace_id, &active_plan, peek.first_chunk_ms);
+        resp.headers_mut().insert(
+            "x-maestro-model-state",
+            model_state_str
+                .parse()
+                .expect("model state is valid header value"),
+        );
+        resp.headers_mut().insert(
+            "x-maestro-model",
+            model_name
+                .parse()
+                .expect("model name is valid header value"),
+        );
+
+        resp
+    } else {
+        // ── Non-streaming (buffered) path ───────────────────────────
+        //
+        // Consume the entire engine stream, concatenate all tokens, then
+        // return a single OpenAI `ChatCompletion` JSON object.
+
+        let mut resp = buffer_completion(
+            peek.first_event,
+            peek.engine_stream,
+            peek.first_chunk_ms,
+            queued_ms,
+            trace_id.clone(),
+            active_plan.clone(),
+            req.model.clone(),
+            req.messages,
+            effective_max,
+            state.metrics.clone(),
+            state.trace_store.clone(),
+            start,
+            model_name.clone(),
+        )
+        .await;
+
+        // permit and drop_guard must stay alive until after buffering completes;
+        // they are dropped here naturally at end of the else block.
+        drop(permit);
+        drop(drop_guard);
+
+        attach_explainability_headers(&mut resp, &trace_id, &active_plan, peek.first_chunk_ms);
+        resp.headers_mut().insert(
+            "x-maestro-model-state",
+            model_state_str
+                .parse()
+                .expect("model state is valid header value"),
+        );
+        resp.headers_mut().insert(
+            "x-maestro-model",
+            model_name
+                .parse()
+                .expect("model name is valid header value"),
+        );
+
+        resp
+    }
 }
 
 // ── Validation ──────────────────────────────────────────────────────────
@@ -612,6 +689,126 @@ fn classify_engine_error(code: &EngineErrorCode) -> (&'static str, ErrorCode, bo
     }
 }
 
+// ── Shared completion context ────────────────────────────────────────────
+//
+// Both the streaming (SSE) and non-streaming (buffered JSON) response paths
+// need to: track token counts, record errors, observe metrics, and write a
+// trace record on completion.  `CompletionCtx` holds the shared state so
+// that logic exists exactly once.
+
+struct CompletionCtx {
+    trace_id: String,
+    model_name: String,
+    plan: ExecutionPlan,
+    engine_preference: Option<String>,
+    req_messages: Vec<ChatMessageReq>,
+    req_max_new_tokens: Option<usize>,
+    metrics: Arc<Metrics>,
+    trace_store: Arc<maestro_core::trace::TraceStore>,
+    start: Instant,
+    first_chunk_ms: Option<u128>,
+    queued_ms: Option<u64>,
+    token_count: u64,
+    had_error: bool,
+}
+
+impl CompletionCtx {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        trace_id: String,
+        model_name: String,
+        plan: ExecutionPlan,
+        engine_preference: Option<String>,
+        req_messages: Vec<ChatMessageReq>,
+        req_max_new_tokens: Option<usize>,
+        metrics: Arc<Metrics>,
+        trace_store: Arc<maestro_core::trace::TraceStore>,
+        start: Instant,
+        first_chunk_ms: Option<u128>,
+        queued_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            trace_id,
+            model_name,
+            plan,
+            engine_preference,
+            req_messages,
+            req_max_new_tokens,
+            metrics,
+            trace_store,
+            start,
+            first_chunk_ms,
+            queued_ms,
+            token_count: 0,
+            had_error: false,
+        }
+    }
+
+    fn on_token(&mut self) {
+        self.token_count += 1;
+        self.metrics.tokens_out_total.inc();
+    }
+
+    fn on_error(&mut self, code: &EngineErrorCode) {
+        self.had_error = true;
+        let (label, _, _) = classify_engine_error(code);
+        self.metrics.engine_errors_total.inc(label);
+    }
+
+    fn on_done(&self) {
+        let elapsed = self.start.elapsed().as_millis() as u64;
+        self.metrics.stream_duration_ms.observe(elapsed as f64);
+        if let Some(ttft) = self.first_chunk_ms {
+            self.metrics.ttft_ms.observe(ttft as f64);
+        }
+
+        let outcome = if self.had_error {
+            self.metrics.requests_total.inc("error");
+            RequestOutcome::Error
+        } else {
+            self.metrics.requests_total.inc("ok");
+            RequestOutcome::Completed
+        };
+
+        let prompt_chars = self
+            .req_messages
+            .last()
+            .map(|m| m.content.trim().len())
+            .unwrap_or(0);
+
+        self.trace_store.insert(TraceRecord {
+            trace_id: self.trace_id.clone(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            model_name: self.model_name.clone(),
+            request: RequestSummary {
+                prompt_chars,
+                requested_max_new_tokens: self.req_max_new_tokens,
+                engine_preference: self.engine_preference.clone(),
+            },
+            plan: self.plan.clone(),
+            timings: TraceTiming {
+                queued_ms: self.queued_ms,
+                ttft_ms: self.first_chunk_ms.map(|v| v as u64),
+                total_ms: elapsed,
+            },
+            cancel_outcome: CancelOutcome::NotCancelled,
+            outcome,
+            tokens_generated: self.token_count,
+        });
+    }
+}
+
+/// Prepend `first_event` (if any) to `engine_stream`.
+fn merge_first_event(
+    first: Option<StreamEvent>,
+    rest: BoxStream<StreamEvent>,
+) -> BoxStream<StreamEvent> {
+    match first {
+        Some(ev) => stream::once(async move { ev }).chain(rest).boxed(),
+        None => rest,
+    }
+}
+
 // ── SSE stream construction ─────────────────────────────────────────────
 
 /// Build the SSE stream that maps engine events to OpenAI-compatible chunks,
@@ -632,73 +829,110 @@ fn build_sse_stream(
     start: Instant,
     model_name: String,
 ) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
-    let model = plan.selected_engine.clone();
     let rid = trace_id.clone();
+    let model = model_name.clone();
 
-    let base = match first_event {
-        Some(ev) => stream::once(async move { ev }).chain(engine_stream).boxed(),
-        None => engine_stream,
-    };
+    let mut ctx = CompletionCtx::new(
+        trace_id,
+        model_name,
+        plan,
+        engine_preference,
+        req_messages,
+        req_max_new_tokens,
+        metrics,
+        trace_store,
+        start,
+        first_chunk_ms,
+        queued_ms,
+    );
 
-    let mut token_count: u64 = 0;
-    let mut had_error = false;
-    let ttft_ms = first_chunk_ms;
+    let base = merge_first_event(first_event, engine_stream);
 
     base.map(move |ev| {
         match &ev {
-            StreamEvent::Token(_) => {
-                token_count += 1;
-                metrics.tokens_out_total.inc();
-            }
-            StreamEvent::Error(e) => {
-                had_error = true;
-                let (label, _, _) = classify_engine_error(&e.code);
-                metrics.engine_errors_total.inc(label);
-            }
-            StreamEvent::Done => {
-                let elapsed = start.elapsed().as_millis() as u64;
-                metrics.stream_duration_ms.observe(elapsed as f64);
-                if let Some(ttft) = ttft_ms {
-                    metrics.ttft_ms.observe(ttft as f64);
-                }
-
-                let outcome = if had_error {
-                    metrics.requests_total.inc("error");
-                    RequestOutcome::Error
-                } else {
-                    metrics.requests_total.inc("ok");
-                    RequestOutcome::Completed
-                };
-
-                let prompt_chars = req_messages
-                    .last()
-                    .map(|m| m.content.trim().len())
-                    .unwrap_or(0);
-
-                trace_store.insert(TraceRecord {
-                    trace_id: trace_id.clone(),
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    model_name: model_name.clone(),
-                    request: RequestSummary {
-                        prompt_chars,
-                        requested_max_new_tokens: req_max_new_tokens,
-                        engine_preference: engine_preference.clone(),
-                    },
-                    plan: plan.clone(),
-                    timings: TraceTiming {
-                        queued_ms,
-                        ttft_ms: ttft_ms.map(|v| v as u64),
-                        total_ms: elapsed,
-                    },
-                    cancel_outcome: CancelOutcome::NotCancelled,
-                    outcome,
-                    tokens_generated: token_count,
-                });
-            }
+            StreamEvent::Token(_) => ctx.on_token(),
+            StreamEvent::Error(e) => ctx.on_error(&e.code),
+            StreamEvent::Done => ctx.on_done(),
             StreamEvent::Usage(_) => {}
         }
         Ok::<Event, Infallible>(map_event_to_sse(&rid, &model, ev))
     })
+}
+
+// ── Buffered (non-streaming) completion ────────────────────────────────
+
+/// Consume the entire engine stream, join all tokens into a single string,
+/// record metrics and a trace record, then return an OpenAI-compatible
+/// `ChatCompletion` JSON response.
+#[allow(clippy::too_many_arguments)]
+async fn buffer_completion(
+    first_event: Option<StreamEvent>,
+    engine_stream: BoxStream<StreamEvent>,
+    first_chunk_ms: Option<u128>,
+    queued_ms: Option<u64>,
+    trace_id: String,
+    plan: ExecutionPlan,
+    engine_preference: Option<String>,
+    req_messages: Vec<ChatMessageReq>,
+    req_max_new_tokens: Option<usize>,
+    metrics: Arc<Metrics>,
+    trace_store: Arc<maestro_core::trace::TraceStore>,
+    start: Instant,
+    model_name: String,
+) -> Response {
+    let model = model_name.clone();
+
+    let mut ctx = CompletionCtx::new(
+        trace_id,
+        model_name,
+        plan,
+        engine_preference,
+        req_messages,
+        req_max_new_tokens,
+        metrics,
+        trace_store,
+        start,
+        first_chunk_ms,
+        queued_ms,
+    );
+
+    let combined = merge_first_event(first_event, engine_stream);
+    tokio::pin!(combined);
+
+    let mut content = String::new();
+    while let Some(ev) = combined.next().await {
+        match ev {
+            StreamEvent::Token(tok) => {
+                content.push_str(&tok);
+                ctx.on_token();
+            }
+            StreamEvent::Error(e) => ctx.on_error(&e.code),
+            StreamEvent::Done | StreamEvent::Usage(_) => {}
+        }
+    }
+    ctx.on_done();
+
+    let body = serde_json::json!({
+        "id": format!("chatcmpl-{}", ctx.trace_id),
+        "object": "chat.completion",
+        "created": unix_ts(),
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": content
+            },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": ctx.req_messages.last().map(|m| m.content.trim().len()).unwrap_or(0),
+            "completion_tokens": ctx.token_count,
+            "total_tokens": ctx.req_messages.last().map(|m| m.content.trim().len()).unwrap_or(0) as u64 + ctx.token_count
+        }
+    });
+
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 // ── SSE event mapping ───────────────────────────────────────────────────

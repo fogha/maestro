@@ -12,9 +12,7 @@
 //!     cargo test -p maestro-native -- --nocapture
 
 use futures_util::StreamExt as _;
-use maestro_core::engine::{
-    ChatMessage, ChatRequest, Engine, SamplingParams, StreamEvent,
-};
+use maestro_core::engine::{ChatMessage, ChatRequest, Engine, SamplingParams, StreamEvent};
 use maestro_native::NativeEngine;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
@@ -132,8 +130,7 @@ async fn real_model_generates_at_least_one_token() {
         return;
     };
 
-    let engine = NativeEngine::load(&path, 99, 2048, 2)
-        .expect("failed to load engine");
+    let engine = NativeEngine::load(&path, 99, 2048, 2).expect("failed to load engine");
 
     // Small model, tiny output — should complete in well under 60 s.
     let cancel = CancellationToken::new();
@@ -179,9 +176,8 @@ async fn concurrent_requests_complete_without_panic() {
 
     const N_CONCURRENT: usize = 6;
     // queue_depth = 2 means 1 in inference + 2 queued; rest get EngineUnavailable
-    let engine = std::sync::Arc::new(
-        NativeEngine::load(&path, 99, 2048, 2).expect("failed to load engine"),
-    );
+    let engine =
+        std::sync::Arc::new(NativeEngine::load(&path, 99, 2048, 2).expect("failed to load engine"));
 
     let mut handles = Vec::new();
 
@@ -199,8 +195,10 @@ async fn concurrent_requests_complete_without_panic() {
                 .expect("per-request timeout")
             {
                 match ev {
-                    StreamEvent::Token(_) => { got_tokens = true; }
-                    StreamEvent::Done     => break,
+                    StreamEvent::Token(_) => {
+                        got_tokens = true;
+                    }
+                    StreamEvent::Done => break,
                     StreamEvent::Error(e) => {
                         if matches!(
                             e.code,
@@ -223,7 +221,10 @@ async fn concurrent_requests_complete_without_panic() {
     let results: Vec<_> = futures_util::future::join_all(handles).await;
     for r in results {
         let (ok, i) = r.expect("task panicked");
-        assert!(ok, "request {i} neither produced tokens nor got EngineUnavailable");
+        assert!(
+            ok,
+            "request {i} neither produced tokens nor got EngineUnavailable"
+        );
     }
 }
 

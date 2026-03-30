@@ -1,4 +1,6 @@
-use super::state::{ChatMeta, DaemonStatus, MetricsSnapshot, ModelDetailEntry, ModelEntry, TraceEntry};
+use super::state::{
+    ChatMeta, DaemonStatus, MetricsSnapshot, ModelDetailEntry, ModelEntry, TraceEntry,
+};
 use futures_util::StreamExt;
 use reqwest::Client;
 use tokio::sync::mpsc;
@@ -32,10 +34,7 @@ pub async fn fetch_models(client: &Client, base: &str) -> Result<Vec<ModelEntry>
         return Err(format!("HTTP {}", resp.status()));
     }
 
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("parse error: {e}"))?;
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse error: {e}"))?;
 
     let data = body
         .get("data")
@@ -66,10 +65,7 @@ pub async fn fetch_models_detail(
         return Err(format!("HTTP {}", resp.status()));
     }
 
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("parse error: {e}"))?;
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse error: {e}"))?;
 
     let arr = body
         .get("models")
@@ -89,11 +85,11 @@ pub async fn fetch_models_detail(
 /// selected) so events from concurrent streams can be routed to the correct
 /// conversation without mixing up tokens.
 pub enum ChatEvent {
-    Token(String, String),    // (stream_key, content)
-    Meta(String, ChatMeta),   // (stream_key, meta)
-    Error(String, String),    // (stream_key, message)
-    Done(String),             // stream_key
-    SimulationUpdate(i32),    // +1 or -1 active simulated agents
+    Token(String, String),  // (stream_key, content)
+    Meta(String, ChatMeta), // (stream_key, meta)
+    Error(String, String),  // (stream_key, message)
+    Done(String),           // stream_key
+    SimulationUpdate(i32),  // +1 or -1 active simulated agents
 }
 
 /// Start a streaming chat request, sending tagged events back via channel.
@@ -125,7 +121,10 @@ pub async fn stream_chat(
     {
         Ok(r) => r,
         Err(e) => {
-            let _ = tx.send(ChatEvent::Error(stream_key.clone(), format!("Request failed: {e}")));
+            let _ = tx.send(ChatEvent::Error(
+                stream_key.clone(),
+                format!("Request failed: {e}"),
+            ));
             let _ = tx.send(ChatEvent::Done(stream_key));
             return;
         }
@@ -134,7 +133,10 @@ pub async fn stream_chat(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        let _ = tx.send(ChatEvent::Error(stream_key.clone(), format!("HTTP {status}: {text}")));
+        let _ = tx.send(ChatEvent::Error(
+            stream_key.clone(),
+            format!("HTTP {status}: {text}"),
+        ));
         let _ = tx.send(ChatEvent::Done(stream_key));
         return;
     }
@@ -180,7 +182,10 @@ pub async fn stream_chat(
         let bytes = match chunk {
             Ok(b) => b,
             Err(e) => {
-                let _ = tx.send(ChatEvent::Error(stream_key.clone(), format!("Stream error: {e}")));
+                let _ = tx.send(ChatEvent::Error(
+                    stream_key.clone(),
+                    format!("Stream error: {e}"),
+                ));
                 break;
             }
         };
@@ -262,10 +267,7 @@ pub async fn fetch_traces(client: &Client, base: &str) -> Result<Vec<TraceEntry>
         return Err(format!("HTTP {}", resp.status()));
     }
 
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("parse error: {e}"))?;
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse error: {e}"))?;
 
     let traces = body
         .get("traces")
@@ -328,11 +330,16 @@ fn parse_prometheus(text: &str) -> MetricsSnapshot {
             }
         } else if line.starts_with("maestro_requests_total{") {
             // Sum all labeled request counters into one total.
-            if let Some(val) = line.rsplit_once(' ').and_then(|(_, v)| v.parse::<u64>().ok()) {
+            if let Some(val) = line
+                .rsplit_once(' ')
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+            {
                 snap.requests_total += val;
             }
         } else if line.starts_with("maestro_engine_errors_total{")
-            && let Some(val) = line.rsplit_once(' ').and_then(|(_, v)| v.parse::<u64>().ok())
+            && let Some(val) = line
+                .rsplit_once(' ')
+                .and_then(|(_, v)| v.parse::<u64>().ok())
         {
             snap.errors_total += val;
         }

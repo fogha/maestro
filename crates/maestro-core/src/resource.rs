@@ -94,7 +94,7 @@ pub trait ResourceBackend: Send + Sync {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use libc::{c_int, sysctl, vm_statistics64, CTL_HW};
+    use libc::{CTL_HW, c_int, sysctl, vm_statistics64};
     use std::mem;
     use std::process::Command;
 
@@ -107,12 +107,7 @@ mod macos {
     // Mach host API — not exposed by mach2 0.4, so we link directly.
     unsafe extern "C" {
         fn mach_host_self() -> u32;
-        fn host_statistics64(
-            host: u32,
-            flavor: c_int,
-            info: *mut i32,
-            count: *mut u32,
-        ) -> i32;
+        fn host_statistics64(host: u32, flavor: c_int, info: *mut i32, count: *mut u32) -> i32;
     }
 
     pub struct MacosBackend {
@@ -123,14 +118,17 @@ mod macos {
     impl MacosBackend {
         pub fn new() -> Self {
             let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            let page_size = if page_size > 0 { page_size as u64 } else { 16384 };
+            let page_size = if page_size > 0 {
+                page_size as u64
+            } else {
+                16384
+            };
 
             let total_mem_mb = Self::hw_memsize().unwrap_or(0) / (1024 * 1024);
 
             info!(
                 page_size,
-                total_mem_mb,
-                "macOS native resource backend initialised"
+                total_mem_mb, "macOS native resource backend initialised"
             );
 
             Self {
@@ -299,15 +297,15 @@ mod linux {
 
             let parse_kb = |label: &str| -> u64 {
                 meminfo
-            .lines()
+                    .lines()
                     .find(|l| l.starts_with(label))
-            .and_then(|l| {
-                l.split_whitespace()
+                    .and_then(|l| {
+                        l.split_whitespace()
                             .nth(1)
                             .and_then(|v| v.parse::<u64>().ok())
-            })
-            .unwrap_or(0)
-    };
+                    })
+                    .unwrap_or(0)
+            };
 
             let mem_total_kb = parse_kb("MemTotal:");
             let mem_available_kb = parse_kb("MemAvailable:");
@@ -350,8 +348,8 @@ mod linux {
         fn gpu_available_mb() -> Option<u64> {
             let output = std::process::Command::new("nvidia-smi")
                 .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
-        .output()
-        .ok()?;
+                .output()
+                .ok()?;
 
             if !output.status.success() {
                 return None;
@@ -618,7 +616,10 @@ mod tests {
     fn pressure_green_when_plenty() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 8000, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 8000,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(8000, 0, None);
         assert_eq!(level, PressureLevel::Green);
@@ -628,7 +629,10 @@ mod tests {
     fn pressure_yellow_on_low_mem() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 1500, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 1500,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(1500, 0, None);
         assert_eq!(level, PressureLevel::Yellow);
@@ -638,7 +642,10 @@ mod tests {
     fn pressure_yellow_on_swap_rising() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 4000, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 4000,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(4000, 150, None);
         assert_eq!(level, PressureLevel::Yellow);
@@ -648,7 +655,10 @@ mod tests {
     fn pressure_red_on_critical_mem() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 500, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 500,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(500, 0, None);
         assert_eq!(level, PressureLevel::Red);
@@ -658,7 +668,10 @@ mod tests {
     fn native_red_overrides_green_thresholds() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 8000, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 8000,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(8000, 0, Some(PressureLevel::Red));
         assert_eq!(level, PressureLevel::Red);
@@ -668,7 +681,10 @@ mod tests {
     fn native_yellow_overrides_green_thresholds() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 8000, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 8000,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(8000, 0, Some(PressureLevel::Yellow));
         assert_eq!(level, PressureLevel::Yellow);
@@ -678,7 +694,10 @@ mod tests {
     fn native_green_does_not_override_threshold_yellow() {
         let mon = ResourceMonitor::with_backend(
             ResourceThresholds::default(),
-            Box::new(MockBackend { mem_available_mb: 1500, swap_used_mb: 0 }),
+            Box::new(MockBackend {
+                mem_available_mb: 1500,
+                swap_used_mb: 0,
+            }),
         );
         let level = mon.compute_pressure(1500, 0, Some(PressureLevel::Green));
         assert_eq!(level, PressureLevel::Yellow);

@@ -14,7 +14,7 @@ use maestro_core::{
     resource::{PressureLevel, ResourceSnapshot},
     trace::TraceStore,
 };
-use maestrod::{build_router, state::AppState};
+use maestrod::{build_router, sandbox::ResourceSandbox, state::AppState};
 use parking_lot::RwLock;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -34,6 +34,9 @@ fn test_config() -> Config {
             base_url: "http://unused".to_string(),
             model: "test-model".to_string(),
             timeout_ms: None,
+            hardware: None,
+            n_gpu_layers: None,
+            context_size: None,
         },
         limits: LimitsConfig {
             max_prompt_chars: 100,
@@ -49,6 +52,8 @@ fn test_config() -> Config {
         residency: None,
         engines: vec![],
         routing: vec![],
+        sandbox: Default::default(),
+        hardware_routing: Default::default(),
     }
 }
 
@@ -87,6 +92,7 @@ fn test_state_with_engine(engine: Arc<dyn Engine>) -> Arc<AppState> {
         planner: Arc::new(Planner::new(PlannerThresholds::default())),
         model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(healthy_snapshot())),
+        sandbox: ResourceSandbox::new("http://localhost:11434", 0, 0),
     })
 }
 
@@ -389,6 +395,7 @@ async fn chat_over_max_streams_returns_429() {
         planner: Arc::new(Planner::new(PlannerThresholds::default())),
         model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(healthy_snapshot())),
+        sandbox: ResourceSandbox::new("http://localhost:11434", 0, 0),
     });
 
     let _permit = state.semaphore.clone().try_acquire_owned().unwrap();
@@ -708,6 +715,7 @@ fn test_state_with_snapshot(snapshot: ResourceSnapshot) -> Arc<AppState> {
         })),
         model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(snapshot)),
+        sandbox: ResourceSandbox::new("http://localhost:11434", 0, 0),
     })
 }
 
@@ -846,6 +854,7 @@ async fn chat_queue_depth_tracks_waiting_requests() {
         planner: Arc::new(Planner::new(PlannerThresholds::default())),
         model_store: Arc::new(ModelStore::new(ResidencyConfig::default())),
         resource_snapshot: Arc::new(RwLock::new(healthy_snapshot())),
+        sandbox: ResourceSandbox::new("http://localhost:11434", 0, 0),
     });
 
     let _permit = state.semaphore.clone().try_acquire_owned().unwrap();

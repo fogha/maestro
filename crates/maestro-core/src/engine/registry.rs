@@ -52,8 +52,8 @@ impl HardwareTier {
 
 /// Internal storage entry for a registered engine backend.
 struct RegistryEntry {
-    engine:       Arc<dyn Engine>,
-    hardware:     HardwareTier,
+    engine: Arc<dyn Engine>,
+    hardware: HardwareTier,
     /// For native engines: layers offloaded to GPU.
     n_gpu_layers: Option<u32>,
     /// For native engines: KV-cache context size.
@@ -63,9 +63,9 @@ struct RegistryEntry {
 /// Named engine entry exposed via public API (e.g. status / models/detail endpoint).
 #[derive(Clone)]
 pub struct EngineEntry {
-    pub name:         String,
-    pub engine:       Arc<dyn Engine>,
-    pub hardware:     HardwareTier,
+    pub name: String,
+    pub engine: Arc<dyn Engine>,
+    pub hardware: HardwareTier,
     /// Some(n) for native engines.
     pub n_gpu_layers: Option<u32>,
     /// Some(n) for native engines.
@@ -80,8 +80,8 @@ pub struct EngineEntry {
 /// Implements the `Engine` trait itself so it can be used as a drop-in
 /// replacement for a single engine throughout the codebase.
 pub struct EngineRegistry {
-    entries:        HashMap<String, RegistryEntry>,
-    model_routes:   HashMap<String, String>,
+    entries: HashMap<String, RegistryEntry>,
+    model_routes: HashMap<String, String>,
     default_engine: String,
 }
 
@@ -148,15 +148,18 @@ impl EngineRegistry {
         if is_high_priority || entry.hardware == HardwareTier::Cpu {
             return (
                 &entry.engine,
-                self.model_routes.get(model).map(|s| s.as_str()).unwrap_or(&self.default_engine),
+                self.model_routes
+                    .get(model)
+                    .map(|s| s.as_str())
+                    .unwrap_or(&self.default_engine),
                 false,
             );
         }
 
         // Normal priority: spill to CPU when GPU is saturated or under memory pressure.
-        let gpu_saturated  = gpu_max_active > 0 && gpu_requests_inflight >= gpu_max_active as u64;
-        let memory_low     = spill_threshold_mb > 0 && gpu_available_mb < spill_threshold_mb;
-        let should_spill   = gpu_saturated || memory_low;
+        let gpu_saturated = gpu_max_active > 0 && gpu_requests_inflight >= gpu_max_active as u64;
+        let memory_low = spill_threshold_mb > 0 && gpu_available_mb < spill_threshold_mb;
+        let should_spill = gpu_saturated || memory_low;
 
         if should_spill
             && let Some((cpu_name, cpu_entry)) = self
@@ -164,7 +167,11 @@ impl EngineRegistry {
                 .iter()
                 .find(|(n, e)| e.hardware == HardwareTier::Cpu && n.as_str() != name)
         {
-            let reason = if memory_low { "GPU memory pressure" } else { "GPU saturated" };
+            let reason = if memory_low {
+                "GPU memory pressure"
+            } else {
+                "GPU saturated"
+            };
             info!(
                 model,
                 %priority,
@@ -179,7 +186,10 @@ impl EngineRegistry {
 
         (
             &entry.engine,
-            self.model_routes.get(model).map(|s| s.as_str()).unwrap_or(&self.default_engine),
+            self.model_routes
+                .get(model)
+                .map(|s| s.as_str())
+                .unwrap_or(&self.default_engine),
             false,
         )
     }
@@ -231,9 +241,9 @@ impl EngineRegistry {
         self.entries
             .iter()
             .map(|(name, e)| EngineEntry {
-                name:         name.clone(),
-                engine:       e.engine.clone(),
-                hardware:     e.hardware,
+                name: name.clone(),
+                engine: e.engine.clone(),
+                hardware: e.hardware,
                 n_gpu_layers: e.n_gpu_layers,
                 context_size: e.context_size,
             })
@@ -310,8 +320,9 @@ impl Engine for EngineRegistry {
     fn pull_model(
         &self,
         model: &str,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>>
-    {
+    ) -> Pin<
+        Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>,
+    > {
         let engine = self.resolve(model).clone();
         let model = model.to_string();
         Box::pin(async move { engine.pull_model(&model).await })
@@ -331,8 +342,8 @@ impl Engine for EngineRegistry {
 
 /// Builder for constructing an `EngineRegistry`.
 pub struct RegistryBuilder {
-    entries:        HashMap<String, RegistryEntry>,
-    model_routes:   HashMap<String, String>,
+    entries: HashMap<String, RegistryEntry>,
+    model_routes: HashMap<String, String>,
     default_engine: String,
 }
 
@@ -344,10 +355,19 @@ impl RegistryBuilder {
         engine: Arc<dyn Engine>,
         hardware: HardwareTier,
     ) -> Self {
-        info!(engine = name, hardware = hardware.as_str(), "registered engine backend");
+        info!(
+            engine = name,
+            hardware = hardware.as_str(),
+            "registered engine backend"
+        );
         self.entries.insert(
             name.to_string(),
-            RegistryEntry { engine, hardware, n_gpu_layers: None, context_size: None },
+            RegistryEntry {
+                engine,
+                hardware,
+                n_gpu_layers: None,
+                context_size: None,
+            },
         );
         self
     }
@@ -387,7 +407,8 @@ impl RegistryBuilder {
 
     pub fn route(mut self, model: &str, engine_name: &str) -> Self {
         info!(model, engine = engine_name, "added model route");
-        self.model_routes.insert(model.to_string(), engine_name.to_string());
+        self.model_routes
+            .insert(model.to_string(), engine_name.to_string());
         self
     }
 

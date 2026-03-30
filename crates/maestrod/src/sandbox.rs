@@ -16,8 +16,8 @@
 //! All operations fail gracefully — if the engine process cannot be found or
 //! reniced, Maestro continues normally.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tracing::{debug, warn};
 
 // ── Public API ───────────────────────────────────────────────────────────
@@ -31,9 +31,9 @@ struct Inner {
     /// Port the configured engine backend is listening on.
     engine_port: u16,
     nice_active: i32,
-    nice_idle:   i32,
+    nice_idle: i32,
     /// Last-known PID of the engine process (0 = unknown / not yet resolved).
-    cached_pid:  AtomicU32,
+    cached_pid: AtomicU32,
 }
 
 impl ResourceSandbox {
@@ -55,10 +55,16 @@ impl ResourceSandbox {
     /// Lower the engine's CPU scheduling priority.
     /// Call this when a request is admitted to the scheduler.
     pub fn throttle(&self) {
-        if self.inner.nice_active == 0 { return; }
+        if self.inner.nice_active == 0 {
+            return;
+        }
         if let Some(pid) = self.resolve_pid() {
             set_nice(pid, self.inner.nice_active);
-            debug!(pid, nice = self.inner.nice_active, "sandbox: throttled inference engine");
+            debug!(
+                pid,
+                nice = self.inner.nice_active,
+                "sandbox: throttled inference engine"
+            );
         }
     }
 
@@ -67,7 +73,11 @@ impl ResourceSandbox {
     pub fn restore(&self) {
         if let Some(pid) = self.resolve_pid() {
             set_nice(pid, self.inner.nice_idle);
-            debug!(pid, nice = self.inner.nice_idle, "sandbox: restored inference engine priority");
+            debug!(
+                pid,
+                nice = self.inner.nice_idle,
+                "sandbox: restored inference engine priority"
+            );
         }
     }
 
@@ -89,7 +99,11 @@ impl ResourceSandbox {
 
 /// Parse the port number from a URL such as `http://127.0.0.1:8080`.
 fn parse_port(url: &str) -> Option<u16> {
-    url.split(':').next_back()?.trim_end_matches('/').parse().ok()
+    url.split(':')
+        .next_back()?
+        .trim_end_matches('/')
+        .parse()
+        .ok()
 }
 
 /// Returns true if the process is still alive (best-effort, fails open).
@@ -101,7 +115,10 @@ fn pid_alive(pid: u32) -> bool {
         ret == 0
     }
     #[cfg(not(unix))]
-    { let _ = pid; true }
+    {
+        let _ = pid;
+        true
+    }
 }
 
 /// Find the PID of the process listening on `port`.
@@ -115,7 +132,11 @@ fn find_pid_by_port(port: u16) -> Option<u32> {
             .output()
             .ok()?;
         let stdout = String::from_utf8_lossy(&out.stdout);
-        if let Some(pid) = stdout.trim().lines().find_map(|l| l.trim().parse::<u32>().ok()) {
+        if let Some(pid) = stdout
+            .trim()
+            .lines()
+            .find_map(|l| l.trim().parse::<u32>().ok())
+        {
             return Some(pid);
         }
 
@@ -127,7 +148,10 @@ fn find_pid_by_port(port: u16) -> Option<u32> {
         None
     }
     #[cfg(not(unix))]
-    { let _ = port; None }
+    {
+        let _ = port;
+        None
+    }
 }
 
 /// Linux fallback: resolve port → inode via `/proc/net/tcp`, then
@@ -139,7 +163,9 @@ fn linux_find_pid_by_port(port: u16) -> Option<u32> {
     let tcp = fs::read_to_string("/proc/net/tcp").ok()?;
     let inode = tcp.lines().skip(1).find_map(|line| {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 10 { return None; }
+        if cols.len() < 10 {
+            return None;
+        }
         if cols[1].ends_with(&format!(":{}", hex_port)) {
             cols[9].parse::<u64>().ok()
         } else {
@@ -173,9 +199,7 @@ fn linux_find_pid_by_port(port: u16) -> Option<u32> {
 fn set_nice(pid: u32, nice_value: i32) {
     #[cfg(unix)]
     {
-        let ret = unsafe {
-            libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice_value)
-        };
+        let ret = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice_value) };
         if ret != 0 {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() != Some(libc::EPERM) {
@@ -184,5 +208,7 @@ fn set_nice(pid: u32, nice_value: i32) {
         }
     }
     #[cfg(not(unix))]
-    { let _ = (pid, nice_value); }
+    {
+        let _ = (pid, nice_value);
+    }
 }

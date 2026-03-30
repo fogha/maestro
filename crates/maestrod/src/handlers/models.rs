@@ -35,7 +35,7 @@ pub async fn list_models_detail(state: State<Arc<AppState>>) -> Json<Value> {
         for info in loaded {
             let store_state = state.model_store.get_state(&info.name).to_string();
 
-            let size_display = info.size_bytes.map(|b| format_bytes(b));
+            let size_display = info.size_bytes.map(format_bytes);
 
             result.push(json!({
                 "id":           info.name,
@@ -102,12 +102,7 @@ pub async fn pull_model(
         .engine
         .pull_model(&body.model)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error": e})),
-            )
-        })?;
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))))?;
 
     let sse_stream = progress_stream.map(|p| {
         let data = serde_json::to_string(&p).unwrap_or_default();
@@ -129,7 +124,10 @@ pub async fn load_model(
     match state.engine.load_model(&body.model).await {
         Ok(()) => {
             state.model_store.set_hot(&body.model, None);
-            (StatusCode::OK, Json(json!({"status": "loaded", "model": body.model})))
+            (
+                StatusCode::OK,
+                Json(json!({"status": "loaded", "model": body.model})),
+            )
         }
         Err(e) => {
             state.model_store.set_cold(&body.model);
@@ -148,7 +146,10 @@ pub async fn unload_model(
     match state.engine.unload_model(&body.model).await {
         Ok(()) => {
             state.model_store.set_cold(&body.model);
-            (StatusCode::OK, Json(json!({"status": "unloaded", "model": body.model})))
+            (
+                StatusCode::OK,
+                Json(json!({"status": "unloaded", "model": body.model})),
+            )
         }
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))),
     }
@@ -164,7 +165,10 @@ pub async fn delete_model(
     match state.engine.delete_model(&body.model).await {
         Ok(()) => {
             state.model_store.set_cold(&body.model);
-            (StatusCode::OK, Json(json!({"status": "deleted", "model": body.model})))
+            (
+                StatusCode::OK,
+                Json(json!({"status": "deleted", "model": body.model})),
+            )
         }
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))),
     }

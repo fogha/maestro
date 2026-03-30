@@ -210,29 +210,9 @@ struct OpenAiUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::test_helpers::{make_req, mock_server};
     use axum::{Router, routing::post};
     use futures_util::StreamExt;
-
-    fn make_req(content: &str) -> ChatRequest {
-        ChatRequest {
-            model: "test-model".to_string(),
-            messages: vec![ChatMessage {
-                role: "user".to_string(),
-                content: content.to_string(),
-            }],
-            max_new_tokens: Some(10),
-            sampling: SamplingParams::default(),
-        }
-    }
-
-    async fn mock_server(app: Router) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        format!("http://{addr}")
-    }
 
     #[test]
     fn capabilities_reports_parallelism() {

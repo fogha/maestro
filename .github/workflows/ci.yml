@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+
+      # llama-cpp-2 builds llama.cpp from source — cmake is required on all platforms.
+      # reqwest (used by maestro-core) needs pkg-config + OpenSSL on Linux.
+      - name: Install build dependencies (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake build-essential pkg-config libssl-dev
+
+      - name: Install build dependencies (macOS)
+        if: matrix.os == 'macos-latest'
+        run: brew install cmake
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build (workspace)
+        run: cargo build --workspace
+
+      - name: Clippy (workspace, deny warnings)
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Test (workspace)
+        # Tests that require a real GGUF model file are guarded by the
+        # MAESTRO_TEST_MODEL env var — they are skipped automatically in CI.
+        run: cargo test --workspace

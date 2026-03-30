@@ -6,13 +6,13 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Gauge, Paragraph, Row, Sparkline, Table, Wrap},
 };
 
-use super::state::{App, InputMode, Panel, Role, ViewMode, AUTO_MODEL};
+use super::state::{AUTO_MODEL, App, InputMode, Panel, Role, ViewMode};
 
 pub fn draw(f: &mut Frame, app: &App) {
     match app.view_mode {
-        ViewMode::Chat      => draw_chat_view(f, app),
+        ViewMode::Chat => draw_chat_view(f, app),
         ViewMode::Dashboard => draw_dashboard_view(f, app),
-        ViewMode::Models    => draw_models_view(f, app),
+        ViewMode::Models => draw_models_view(f, app),
     }
 }
 
@@ -39,7 +39,7 @@ fn draw_dashboard_view(f: &mut Frame, app: &App) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),  // header
+            Constraint::Length(3), // header
             Constraint::Min(10),   // body
             Constraint::Length(1), // help bar
         ])
@@ -86,7 +86,9 @@ fn draw_dashboard_header(f: &mut Frame, app: &App, area: Rect) {
                 v.push(sep());
                 v.push(Span::styled(
                     format!("TPS: {tps}"),
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 ));
                 v.push(sep());
                 v.push(Span::styled(
@@ -94,7 +96,11 @@ fn draw_dashboard_header(f: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(Color::White),
                 ));
                 v.push(sep());
-                let err_color = if m.errors_total > 0 { Color::Red } else { Color::Green };
+                let err_color = if m.errors_total > 0 {
+                    Color::Red
+                } else {
+                    Color::Green
+                };
                 v.push(Span::styled(
                     format!("errs: {}", m.errors_total),
                     Style::default().fg(err_color),
@@ -104,7 +110,9 @@ fn draw_dashboard_header(f: &mut Frame, app: &App, area: Rect) {
                 v.push(sep());
                 v.push(Span::styled(
                     format!("simulated agents: {}", app.active_simulations),
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::SLOW_BLINK),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::SLOW_BLINK),
                 ));
             }
             v
@@ -131,7 +139,7 @@ fn draw_dashboard_body(f: &mut Frame, app: &App, area: Rect) {
         .constraints([
             Constraint::Length(11), // top row: memory + scheduler + throughput
             Constraint::Length(10), // live requests
-            Constraint::Min(7),    // bottom row: models + latency
+            Constraint::Min(7),     // bottom row: models + latency
         ])
         .split(area);
 
@@ -178,7 +186,7 @@ fn draw_memory_panel(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Length(2), // mem sparkline
             Constraint::Length(1), // label
             Constraint::Length(2), // swap sparkline
-            Constraint::Min(1),   // gauge
+            Constraint::Min(1),    // gauge
         ])
         .split(inner);
 
@@ -186,7 +194,10 @@ fn draw_memory_panel(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("  Memory available ", Style::default().fg(Color::Cyan)),
-            Span::styled("(MB, last 60 samples)", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "(MB, last 60 samples)",
+                Style::default().fg(Color::DarkGray),
+            ),
         ])),
         chunks[0],
     );
@@ -246,14 +257,15 @@ fn draw_models_table(f: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
 
     // Header row
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("  {:<24} {:<8} {:>7} {:>7} {:>4}", "MODEL", "STATE", "SIZE", "IDLE", "ACT"),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+    lines.push(Line::from(vec![Span::styled(
+        format!(
+            "  {:<24} {:<8} {:>7} {:>7} {:>4}",
+            "MODEL", "STATE", "SIZE", "IDLE", "ACT"
         ),
-    ]));
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )]));
     lines.push(Line::from(Span::styled(
         format!("  {}", "─".repeat(56)),
         Style::default().fg(Color::DarkGray),
@@ -280,10 +292,22 @@ fn draw_models_table(f: &mut Frame, app: &App, area: Rect) {
 
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(format!("{:<24} ", name_display), Style::default().fg(Color::White)),
-                Span::styled(format!("{:<8} ", model.state), Style::default().fg(state_color)),
-                Span::styled(format!("{:>5}MB ", size_mb), Style::default().fg(Color::DarkGray)),
-                Span::styled(format!("{:>6} ", idle_str), Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    format!("{:<24} ", name_display),
+                    Style::default().fg(Color::White),
+                ),
+                Span::styled(
+                    format!("{:<8} ", model.state),
+                    Style::default().fg(state_color),
+                ),
+                Span::styled(
+                    format!("{:>5}MB ", size_mb),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("{:>6} ", idle_str),
+                    Style::default().fg(Color::DarkGray),
+                ),
                 Span::styled(
                     format!("{:>4}", model.active_requests),
                     Style::default().fg(if model.active_requests > 0 {
@@ -306,7 +330,10 @@ fn draw_models_table(f: &mut Frame, app: &App, area: Rect) {
                 };
                 lines.push(Line::from(vec![
                     Span::raw("  "),
-                    Span::styled(format!("{:<24} ", name_display), Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        format!("{:<24} ", name_display),
+                        Style::default().fg(Color::DarkGray),
+                    ),
                     Span::styled("cold     ", Style::default().fg(Color::DarkGray)),
                     Span::styled("     -  ", Style::default().fg(Color::DarkGray)),
                     Span::styled("     -  ", Style::default().fg(Color::DarkGray)),
@@ -345,7 +372,7 @@ fn draw_scheduler_dashboard(f: &mut Frame, app: &App, area: Rect) {
             .constraints([
                 Constraint::Length(2), // active gauge
                 Constraint::Length(2), // queue gauge
-                Constraint::Min(0),   // engines + mode
+                Constraint::Min(0),    // engines + mode
             ])
             .split(inner);
 
@@ -390,13 +417,23 @@ fn draw_scheduler_dashboard(f: &mut Frame, app: &App, area: Rect) {
         let mode_color = pressure_color(&s.mode);
         info_lines.push(Line::from(vec![
             Span::raw("  mode: "),
-            Span::styled(&s.mode, Style::default().fg(mode_color).add_modifier(Modifier::BOLD)),
-            Span::raw(format!("  {} hot  {}MB", s.models.hot_count, s.models.resident_size_mb)),
+            Span::styled(
+                &s.mode,
+                Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(
+                "  {} hot  {}MB",
+                s.models.hot_count, s.models.resident_size_mb
+            )),
         ]));
 
         for engine in &s.engines {
             let marker = if engine.default { "★ " } else { "  " };
-            let color = if engine.default { Color::Cyan } else { Color::White };
+            let color = if engine.default {
+                Color::Cyan
+            } else {
+                Color::White
+            };
             info_lines.push(Line::from(vec![
                 Span::styled(marker, Style::default().fg(Color::Yellow)),
                 Span::styled(&engine.name, Style::default().fg(color)),
@@ -410,7 +447,10 @@ fn draw_scheduler_dashboard(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(info_lines), chunks[2]);
     } else {
         f.render_widget(
-            Paragraph::new(Span::styled("  (no data)", Style::default().fg(Color::DarkGray))),
+            Paragraph::new(Span::styled(
+                "  (no data)",
+                Style::default().fg(Color::DarkGray),
+            )),
             inner,
         );
     }
@@ -455,7 +495,10 @@ fn draw_throughput_panel(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("  Tokens Per Second ", Style::default().fg(Color::Cyan)),
-            Span::styled(format!("(current: {current_tps})"), Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("(current: {current_tps})"),
+                Style::default().fg(Color::DarkGray),
+            ),
         ])),
         chunks[2],
     );
@@ -486,28 +529,64 @@ fn draw_live_requests(f: &mut Frame, app: &App, area: Rect) {
     // Column widths — MODEL is flexible (fills remaining space), everything
     // else is fixed so nothing shifts when a long model name appears.
     let widths = [
-        Constraint::Length(9),   // ID
-        Constraint::Min(10),     // MODEL  (flexible — grows with terminal)
-        Constraint::Length(7),   // ENGINE
-        Constraint::Length(10),  // STATE
-        Constraint::Length(8),   // PRIORITY
-        Constraint::Length(6),   // MODE
-        Constraint::Length(8),   // TTFT
-        Constraint::Length(9),   // TOTAL
-        Constraint::Length(6),   // TOKENS
-        Constraint::Length(3),   // ✓/✗
+        Constraint::Length(9),  // ID
+        Constraint::Min(10),    // MODEL  (flexible — grows with terminal)
+        Constraint::Length(7),  // ENGINE
+        Constraint::Length(10), // STATE
+        Constraint::Length(8),  // PRIORITY
+        Constraint::Length(6),  // MODE
+        Constraint::Length(8),  // TTFT
+        Constraint::Length(9),  // TOTAL
+        Constraint::Length(6),  // TOKENS
+        Constraint::Length(3),  // ✓/✗
     ];
 
     let header = Row::new(vec![
-        Cell::from("ID").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("MODEL").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("ENGINE").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("STATE").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("PRIORITY").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("MODE").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("TTFT").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("TOTAL").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-        Cell::from("TOK").style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Cell::from("ID").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("MODEL").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("ENGINE").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("STATE").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("PRIORITY").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("MODE").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("TTFT").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("TOTAL").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("TOK").style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
         Cell::from("").style(Style::default()),
     ])
     .bottom_margin(1);
@@ -537,11 +616,7 @@ fn draw_live_requests(f: &mut Frame, app: &App, area: Rect) {
                     .iter()
                     .any(|r| r == "MODEL_COLD_START");
 
-                let is_cpu_spill = trace
-                    .plan
-                    .reason_codes
-                    .iter()
-                    .any(|r| r == "CPU_SPILLOVER");
+                let is_cpu_spill = trace.plan.reason_codes.iter().any(|r| r == "CPU_SPILLOVER");
 
                 let state_str = if is_cold {
                     "cold-start"
@@ -557,14 +632,22 @@ fn draw_live_requests(f: &mut Frame, app: &App, area: Rect) {
                 } else {
                     Color::Green
                 };
-                let engine_color = if is_cold || is_cpu_spill { Color::Yellow } else { Color::Cyan };
+                let engine_color = if is_cold || is_cpu_spill {
+                    Color::Yellow
+                } else {
+                    Color::Cyan
+                };
 
                 let priority_color = match trace.plan.priority.to_lowercase().as_str() {
                     "critical" => Color::Red,
-                    "high"     => Color::Yellow,
-                    _          => Color::White,
+                    "high" => Color::Yellow,
+                    _ => Color::White,
                 };
-                let mode_color = if trace.plan.mode == "safe" { Color::Red } else { Color::Green };
+                let mode_color = if trace.plan.mode == "safe" {
+                    Color::Red
+                } else {
+                    Color::Green
+                };
 
                 let ttft_str = trace
                     .timings
@@ -599,31 +682,28 @@ fn draw_live_requests(f: &mut Frame, app: &App, area: Rect) {
                 let (outcome_sym, outcome_color) = match trace.outcome.as_str() {
                     "completed" => (format!("✓{fb}"), Color::Green),
                     "cancelled" => (format!("⊘{fb}"), Color::Yellow),
-                    "rejected"  => (format!("⊗{fb}"), Color::Red),
-                    _           => (format!("✗{fb}"), Color::Red),
+                    "rejected" => (format!("⊗{fb}"), Color::Red),
+                    _ => (format!("✗{fb}"), Color::Red),
                 };
 
                 Row::new(vec![
-                    Cell::from(short_id)
-                        .style(Style::default().fg(Color::DarkGray)),
-                    Cell::from(model_display)
-                        .style(Style::default().fg(Color::White)),
+                    Cell::from(short_id).style(Style::default().fg(Color::DarkGray)),
+                    Cell::from(model_display).style(Style::default().fg(Color::White)),
                     Cell::from(truncate(&trace.plan.selected_engine, 7))
                         .style(Style::default().fg(engine_color)),
-                    Cell::from(state_str)
-                        .style(Style::default().fg(state_color)),
+                    Cell::from(state_str).style(Style::default().fg(state_color)),
                     Cell::from(trace.plan.priority.as_str())
                         .style(Style::default().fg(priority_color)),
-                    Cell::from(trace.plan.mode.as_str())
-                        .style(Style::default().fg(mode_color)),
-                    Cell::from(ttft_str)
-                        .style(Style::default().fg(Color::White)),
-                    Cell::from(total_display)
-                        .style(Style::default().fg(Color::DarkGray)),
+                    Cell::from(trace.plan.mode.as_str()).style(Style::default().fg(mode_color)),
+                    Cell::from(ttft_str).style(Style::default().fg(Color::White)),
+                    Cell::from(total_display).style(Style::default().fg(Color::DarkGray)),
                     Cell::from(trace.tokens_generated.to_string())
                         .style(Style::default().fg(Color::DarkGray)),
-                    Cell::from(outcome_sym)
-                        .style(Style::default().fg(outcome_color).add_modifier(Modifier::BOLD)),
+                    Cell::from(outcome_sym).style(
+                        Style::default()
+                            .fg(outcome_color)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                 ])
             })
             .collect()
@@ -687,7 +767,10 @@ fn draw_latency_panel(f: &mut Frame, app: &App, area: Rect) {
             };
 
             lines.push(Line::from(vec![
-                Span::styled(format!("{:>7}ms ", label), Style::default().fg(Color::White)),
+                Span::styled(
+                    format!("{:>7}ms ", label),
+                    Style::default().fg(Color::White),
+                ),
                 Span::styled(bar, Style::default().fg(bar_color)),
                 Span::styled(format!(" {count}"), Style::default().fg(Color::DarkGray)),
             ]));
@@ -696,19 +779,31 @@ fn draw_latency_panel(f: &mut Frame, app: &App, area: Rect) {
         // Summary line with key counters
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::styled(format!("  samples:{} ", m.ttft_count), Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("  samples:{} ", m.ttft_count),
+                Style::default().fg(Color::DarkGray),
+            ),
             if m.cold_starts_total > 0 {
-                Span::styled(format!("cold:{} ", m.cold_starts_total), Style::default().fg(Color::Yellow))
+                Span::styled(
+                    format!("cold:{} ", m.cold_starts_total),
+                    Style::default().fg(Color::Yellow),
+                )
             } else {
                 Span::raw("")
             },
             if m.safe_mode_activations > 0 {
-                Span::styled(format!("safe-mode:{} ", m.safe_mode_activations), Style::default().fg(Color::Red))
+                Span::styled(
+                    format!("safe-mode:{} ", m.safe_mode_activations),
+                    Style::default().fg(Color::Red),
+                )
             } else {
                 Span::raw("")
             },
             if m.fallback_total > 0 {
-                Span::styled(format!("fallback:{}", m.fallback_total), Style::default().fg(Color::Yellow))
+                Span::styled(
+                    format!("fallback:{}", m.fallback_total),
+                    Style::default().fg(Color::Yellow),
+                )
             } else {
                 Span::raw("")
             },
@@ -737,7 +832,10 @@ fn draw_dashboard_help(f: &mut Frame, _app: &App, area: Rect) {
         key("^C"),
         label("quit"),
         sep(),
-        Span::styled("auto-refresh every 3s", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            "auto-refresh every 3s",
+            Style::default().fg(Color::DarkGray),
+        ),
     ]);
     f.render_widget(Paragraph::new(help), area);
 }
@@ -787,7 +885,9 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
             };
             spans.push(Span::styled(
                 format!("model: {model_display}"),
-                Style::default().fg(model_color).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(model_color)
+                    .add_modifier(Modifier::BOLD),
             ));
 
             (Line::from(spans), p_color)
@@ -811,10 +911,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
 fn draw_main_area(f: &mut Frame, app: &App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(36),
-            Constraint::Min(40),
-        ])
+        .constraints([Constraint::Length(36), Constraint::Min(40)])
         .split(area);
 
     draw_sidebar(f, app, chunks[0]);
@@ -824,10 +921,7 @@ fn draw_main_area(f: &mut Frame, app: &App, area: Rect) {
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(6),
-            Constraint::Length(7),
-        ])
+        .constraints([Constraint::Min(6), Constraint::Length(7)])
         .split(area);
 
     draw_models_panel(f, app, chunks[0]);
@@ -836,7 +930,11 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_models_panel(f: &mut Frame, app: &App, area: Rect) {
     let highlight = app.active_panel == Panel::Models;
-    let border_color = if highlight { Color::Cyan } else { Color::DarkGray };
+    let border_color = if highlight {
+        Color::Cyan
+    } else {
+        Color::DarkGray
+    };
 
     let block = Block::default()
         .title(" Models  (Tab to switch) ")
@@ -858,10 +956,7 @@ fn draw_models_panel(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(vec![
         Span::raw(auto_marker),
         Span::styled("auto", auto_style),
-        Span::styled(
-            " picks best model",
-            Style::default().fg(Color::DarkGray),
-        ),
+        Span::styled(" picks best model", Style::default().fg(Color::DarkGray)),
         if auto_is_generating {
             Span::styled(
                 " ⟳",
@@ -945,7 +1040,12 @@ fn draw_models_panel(f: &mut Frame, app: &App, area: Rect) {
                     Span::raw(" "),
                     Span::styled("cold", Style::default().fg(Color::DarkGray)),
                     if is_generating {
-                        Span::styled(" ⟳", Style::default().fg(Color::Cyan).add_modifier(Modifier::SLOW_BLINK))
+                        Span::styled(
+                            " ⟳",
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::SLOW_BLINK),
+                        )
                     } else {
                         Span::raw("")
                     },
@@ -1013,13 +1113,11 @@ fn draw_scheduler_panel(f: &mut Frame, app: &App, area: Rect) {
                 Span::raw("  Mode:    "),
                 Span::styled(
                     &s.mode,
-                    Style::default().fg(
-                        if s.mode == "green" || s.mode == "Green" {
-                            Color::Green
-                        } else {
-                            Color::Yellow
-                        },
-                    ),
+                    Style::default().fg(if s.mode == "green" || s.mode == "Green" {
+                        Color::Green
+                    } else {
+                        Color::Yellow
+                    }),
                 ),
             ]),
         ]
@@ -1056,7 +1154,11 @@ fn draw_chat(f: &mut Frame, app: &App, area: Rect) {
         }
     } else if other_generating {
         let count = app.streaming_models.len();
-        let label = if count == 1 { "1 model".to_string() } else { format!("{count} models") };
+        let label = if count == 1 {
+            "1 model".to_string()
+        } else {
+            format!("{count} models")
+        };
         format!(" Chat — {model_display}  ({label} generating in background) ")
     } else if model_display == AUTO_MODEL {
         " Chat — auto-routing (Maestro picks the best model) ".to_string()
@@ -1117,10 +1219,7 @@ fn draw_chat(f: &mut Frame, app: &App, area: Rect) {
                     lines.push(Line::from(""));
                     lines.push(Line::from(vec![
                         Span::styled("  ── ", Style::default().fg(Color::DarkGray)),
-                        Span::styled(
-                            &meta.trace_id,
-                            Style::default().fg(Color::DarkGray),
-                        ),
+                        Span::styled(&meta.trace_id, Style::default().fg(Color::DarkGray)),
                         Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
                         Span::styled(
                             format!("mode={}", meta.mode),
@@ -1231,32 +1330,85 @@ fn build_welcome(current_model: &str) -> Vec<Line<'static>> {
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("    Enter", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "    Enter",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled("    Send a message", Style::default().fg(Color::DarkGray)),
         ]),
         Line::from(vec![
-            Span::styled("    Tab", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("      Switch models (auto → model1 → ...)", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "    Tab",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "      Switch models (auto → model1 → ...)",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("    Ctrl+P", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("   Pull a new model from the registry", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "    Ctrl+P",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "   Pull a new model from the registry",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("    Ctrl+L", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("   Load the selected model into memory", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "    Ctrl+L",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "   Load the selected model into memory",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("    Ctrl+U", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("   Unload a model from memory", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "    Ctrl+U",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "   Unload a model from memory",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("    ↑/↓", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("      Scroll chat history (End to jump back)", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "    ↑/↓",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "      Scroll chat history (End to jump back)",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("    ^D/F2", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("    Toggle the resource dashboard", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "    ^D/F2",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "    Toggle the resource dashboard",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
@@ -1305,13 +1457,26 @@ fn draw_input_bar(f: &mut Frame, app: &App, area: Rect) {
             let (title, border_color) = if let Some(ref op) = app.model_op_status {
                 (format!(" [{model_label}] — {op} "), Color::Yellow)
             } else if current_streaming {
-                (format!(" [{model_label}] — generating… Esc to cancel "), Color::Cyan)
+                (
+                    format!(" [{model_label}] — generating… Esc to cancel "),
+                    Color::Cyan,
+                )
             } else if other_streaming {
                 let count = app.streaming_models.len();
-                let hint = if count == 1 { "1 model generating in background".to_string() } else { format!("{count} models generating in background") };
-                (format!(" [{model_label}]  {hint} — Tab to switch "), Color::Yellow)
+                let hint = if count == 1 {
+                    "1 model generating in background".to_string()
+                } else {
+                    format!("{count} models generating in background")
+                };
+                (
+                    format!(" [{model_label}]  {hint} — Tab to switch "),
+                    Color::Yellow,
+                )
             } else if model_label == AUTO_MODEL {
-                (" [auto] Maestro picks the best model ".to_string(), Color::Cyan)
+                (
+                    " [auto] Maestro picks the best model ".to_string(),
+                    Color::Cyan,
+                )
             } else {
                 (format!(" [{model_label}] "), Color::Cyan)
             };
@@ -1364,7 +1529,7 @@ fn draw_help_bar(f: &mut Frame, app: &App, area: Rect) {
             label("scroll"),
             key("^D/F2"),
             label("dashboard"),
-            key("m/F3"),
+            key("F3"),
             label("models"),
             key("^P"),
             label("pull"),
@@ -1388,9 +1553,9 @@ fn draw_models_view(f: &mut Frame, app: &App) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),  // header
-            Constraint::Min(10),    // table
-            Constraint::Length(1),  // help bar
+            Constraint::Length(3), // header
+            Constraint::Min(10),   // table
+            Constraint::Length(1), // help bar
         ])
         .split(f.area());
 
@@ -1420,13 +1585,17 @@ fn draw_models_header(f: &mut Frame, app: &App, area: Rect) {
         sep(),
         Span::styled(
             format!("{hot} hot"),
-            Style::default().fg(if hot > 0 { Color::Green } else { Color::DarkGray }),
+            Style::default().fg(if hot > 0 {
+                Color::Green
+            } else {
+                Color::DarkGray
+            }),
         ),
     ];
 
-    let block = Block::default().borders(Borders::ALL).border_style(
-        Style::default().fg(Color::Cyan),
-    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
     let p = Paragraph::new(Line::from(spans)).block(block);
     f.render_widget(p, area);
 }
@@ -1438,25 +1607,57 @@ fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
         .border_style(Style::default().fg(Color::Cyan));
 
     let widths = [
-        Constraint::Min(28),       // NAME
-        Constraint::Length(10),    // ENGINE
-        Constraint::Length(7),     // HW
-        Constraint::Length(9),     // STATE
-        Constraint::Length(9),     // SIZE
-        Constraint::Length(10),    // GPU LAYERS
-        Constraint::Length(8),     // CONTEXT
-        Constraint::Length(9),     // DEFAULT
+        Constraint::Min(28),    // NAME
+        Constraint::Length(10), // ENGINE
+        Constraint::Length(7),  // HW
+        Constraint::Length(9),  // STATE
+        Constraint::Length(9),  // SIZE
+        Constraint::Length(10), // GPU LAYERS
+        Constraint::Length(8),  // CONTEXT
+        Constraint::Length(9),  // DEFAULT
     ];
 
     let header = Row::new(vec![
-        Cell::from("NAME").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("ENGINE").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("HW").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("STATE").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("SIZE").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("GPU LYRS").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("CTX").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
-        Cell::from("DEFAULT").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("NAME").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("ENGINE").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("HW").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("STATE").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("SIZE").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("GPU LYRS").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("CTX").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("DEFAULT").style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
     ])
     .bottom_margin(1);
 
@@ -1473,23 +1674,23 @@ fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
                 let selected = i == app.models_detail_cursor;
 
                 let state_color = match m.state.as_str() {
-                    "hot"     => Color::Green,
+                    "hot" => Color::Green,
                     "warming" => Color::Yellow,
                     "cooling" => Color::Yellow,
-                    "cold"    => Color::DarkGray,
-                    _         => Color::Gray,
+                    "cold" => Color::DarkGray,
+                    _ => Color::Gray,
                 };
                 let state_indicator = match m.state.as_str() {
-                    "hot"     => "● hot",
+                    "hot" => "● hot",
                     "warming" => "◑ warming",
                     "cooling" => "◑ cooling",
-                    _         => "○ cold",
+                    _ => "○ cold",
                 };
 
                 let hw_color = match m.hardware.as_str() {
                     "gpu" => Color::Magenta,
                     "cpu" => Color::Blue,
-                    _     => Color::Gray,
+                    _ => Color::Gray,
                 };
 
                 let default_cell = if m.is_default {
@@ -1509,13 +1710,8 @@ fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
                     Cell::from(truncate(&m.engine, 9)).style(Style::default().fg(Color::Cyan)),
                     Cell::from(m.hardware.as_str()).style(Style::default().fg(hw_color)),
                     Cell::from(state_indicator).style(Style::default().fg(state_color)),
-                    Cell::from(
-                        m.size_display
-                            .as_deref()
-                            .unwrap_or("—")
-                            .to_string(),
-                    )
-                    .style(Style::default().fg(Color::White)),
+                    Cell::from(m.size_display.as_deref().unwrap_or("—").to_string())
+                        .style(Style::default().fg(Color::White)),
                     Cell::from(
                         m.n_gpu_layers
                             .map(|n| n.to_string())
@@ -1548,8 +1744,8 @@ fn draw_models_help(f: &mut Frame, area: Rect) {
         Span::raw(" "),
         key("↑↓/jk"),
         label("navigate"),
-        key("m/F3"),
-        label("toggle models"),
+        key("^M/F3"),
+        label("models"),
         key("^D/F2"),
         label("dashboard"),
         key("Esc/q"),

@@ -264,9 +264,7 @@ fn build_engine_from_parts(
         "llama_cpp" => Ok(Arc::new(LlamaCppEngine::new(base_url.to_string(), timeout))),
         "native" => {
             if model_or_path.is_empty() {
-                anyhow::bail!(
-                    "native engine requires `model = \"/path/to/model.gguf\"` in config"
-                );
+                anyhow::bail!("native engine requires `model = \"/path/to/model.gguf\"` in config");
             }
             let engine = NativeEngine::load(model_or_path, n_gpu_layers, context_size, 2)
                 .with_context(|| {
@@ -276,7 +274,7 @@ fn build_engine_from_parts(
         }
         "fake" => {
             // Keep fake engine for tests — it lives in maestro-core.
-            Ok(Arc::new(maestro_core::engine::fake::FakeEngine::default()))
+            Ok(Arc::new(maestro_core::engine::fake::FakeEngine))
         }
         other => anyhow::bail!(
             "unsupported engine kind '{}' — supported: ollama, llama_cpp, native, fake",

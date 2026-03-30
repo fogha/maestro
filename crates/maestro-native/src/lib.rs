@@ -29,7 +29,7 @@
 use std::{
     path::Path,
     pin::Pin,
-    sync::mpsc::{sync_channel, SyncSender},
+    sync::mpsc::{SyncSender, sync_channel},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -47,15 +47,15 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
+#[allow(deprecated)]
+use llama_cpp_2::model::Special;
 use llama_cpp_2::{
     context::params::LlamaContextParams,
     llama_backend::LlamaBackend,
     llama_batch::LlamaBatch,
-    model::{params::LlamaModelParams, AddBos, LlamaModel},
+    model::{AddBos, LlamaModel, params::LlamaModelParams},
     sampling::LlamaSampler,
 };
-#[allow(deprecated)]
-use llama_cpp_2::model::Special;
 
 // ── Internal request type ─────────────────────────────────────────────────────
 
@@ -110,7 +110,10 @@ impl NativeEngine {
                 inference_loop(&path_owned, n_gpu_layers, context_size, task_rx);
             })?;
 
-        info!(model = model_id, n_gpu_layers, context_size, "native engine started");
+        info!(
+            model = model_id,
+            n_gpu_layers, context_size, "native engine started"
+        );
 
         Ok(Self {
             task_tx,
@@ -202,7 +205,10 @@ impl Engine for NativeEngine {
     ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         // Unloading requires dropping the engine; not supported at runtime.
         Box::pin(async {
-            Err("native engine unload requires daemon restart; remove model from config".to_string())
+            Err(
+                "native engine unload requires daemon restart; remove model from config"
+                    .to_string(),
+            )
         })
     }
 }

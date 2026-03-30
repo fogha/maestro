@@ -181,13 +181,15 @@ pub struct SandboxConfig {
 }
 
 impl SandboxConfig {
-    fn default_engine_nice() -> i32 { 10 }
+    fn default_engine_nice() -> i32 {
+        10
+    }
 }
 
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
-            engine_nice:      Self::default_engine_nice(),
+            engine_nice: Self::default_engine_nice(),
             engine_nice_idle: 0,
         }
     }
