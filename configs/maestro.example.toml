@@ -14,14 +14,36 @@ port = 8080
 
 # ── Primary Engine ──────────────────────────────────────────────────────
 #
-# The LLM backend Maestro sits in front of.
-# Supported: "ollama", "llama_cpp"
+# Three modes are supported:
+#
+#  "ollama"   — delegate to a running Ollama instance (easiest setup)
+#  "llama_cpp"— delegate to a running llama.cpp HTTP server
+#  "native"   — embed llama.cpp in-process; NO external server required.
+#               Loads the GGUF file at startup and stays resident in memory.
+#               Uses Metal GPU on Apple Silicon, CUDA on NVIDIA, CPU everywhere.
+#
+# ── Option A: Ollama (default, simplest) ────────────────────────────────
 
 [engine]
 kind = "ollama"
 base_url = "http://localhost:11434"
 model = "llama3.2:3b"                  # default model when request omits one
 # timeout_ms = 30000                   # per-request timeout (default: 30s)
+
+# ── Option B: Native embedded engine (no external server) ───────────────
+# Uncomment the block below and comment out Option A to use native inference.
+#
+# Prerequisites:
+#   - cmake installed  (brew install cmake  or  apt install cmake)
+#   - Xcode command line tools on macOS  (xcode-select --install)
+#   - A GGUF model file downloaded from Hugging Face or similar
+#
+# [engine]
+# kind          = "native"
+# model         = "/Users/you/models/llama-3.2-3b-instruct-q4_k_m.gguf"
+# n_gpu_layers  = 99      # 0 = CPU only, 99 = all layers on Metal/CUDA
+# context_size  = 4096    # KV-cache context window in tokens
+# hardware      = "gpu"   # label used for hardware-aware routing
 
 # ── Request Limits ──────────────────────────────────────────────────────
 

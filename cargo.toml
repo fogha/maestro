@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/maestro-core",
+  "crates/maestro-native",
   "crates/maestrod",
   "crates/maestroctl"
 ]

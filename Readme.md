@@ -1,6 +1,6 @@
 <p align="center">
   <strong>Maestro</strong><br>
-  A local-first LLM control plane.
+  Run multiple AI agents locally — without killing your machine.
 </p>
 
 <p align="center">
@@ -10,16 +10,24 @@
 </p>
 
 <p align="center">
-  Maestro sits between your apps and inference engines (Ollama, llama.cpp).<br>
-  It does <strong>not</strong> run models — it makes the engines that do safe, observable, and stable.
+  Maestro is a local LLM control plane for <strong>multi-agent workloads</strong>.<br>
+  When five agents hit your local GPU simultaneously, Maestro queues them by priority,<br>
+  protects system memory, cancels cleanly, and keeps the rest of your machine responsive.
 </p>
 
 ```
-Your app  ──HTTP──▸  Maestro  ──▸  Ollama / llama.cpp  ──▸  Model
-                    (schedule,     (run inference)
-                     protect,
-                     observe)
+Agent 1 ─┐
+Agent 2 ─┤                                          ┌─ Ollama / llama.cpp (GPU)
+Agent 3 ─┼──HTTP──▶  Maestro  ──priority queue──▶  │
+Agent 4 ─┤           (schedule,                     └─ llama.cpp server  (CPU fallback)
+Agent 5 ─┘            protect,
+                       observe)
 ```
+
+> **Not what you need?** If you want to casually chat with a single model,
+> [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.ai) are simpler choices.
+> Maestro is for builders running agents programmatically who need request orchestration,
+> backpressure, and observability.
 
 ---
 

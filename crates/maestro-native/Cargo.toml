@@ -1,0 +1,26 @@
+[package]
+name = "maestro-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Maestro Contributors"]
+description = "Embedded llama.cpp inference engine for Maestro — no external process required"
+repository = "https://github.com/fogha/maestro"
+keywords = ["llm", "inference", "llama", "gguf", "local"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+maestro-core = { path = "../maestro-core" }
+tokio          = { version = "1", features = ["full"] }
+tokio-stream   = { version = "0.1", features = ["full"] }
+tokio-util     = { version = "0.7", features = ["rt"] }
+futures-util   = "0.3"
+tracing        = "0.1"
+anyhow         = "1.0"
+
+# llama.cpp bindings — with Metal GPU acceleration on macOS (Apple Silicon)
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "0.1", features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+llama-cpp-2 = { version = "0.1" }

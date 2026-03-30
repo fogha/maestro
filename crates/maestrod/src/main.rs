@@ -11,6 +11,7 @@ use maestro_core::planner::{Planner, PlannerThresholds};
 use maestro_core::priority::PriorityQueue;
 use maestro_core::resource::{ResourceMonitor, ResourceThresholds};
 use maestro_core::trace::TraceStore;
+use maestro_native::NativeEngine;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tracing::info;
@@ -48,11 +49,7 @@ async fn main() -> Result<()> {
         );
     }
 
-    let primary_engine: Arc<dyn Engine> = build_engine(
-        &config.engine.kind,
-        &config.engine.base_url,
-        config.engine.timeout_ms,
-    );
+    let primary_engine: Arc<dyn Engine> = build_primary_engine(&config)?;
 
     let primary_hw = config
         .engine
@@ -65,7 +62,7 @@ async fn main() -> Result<()> {
         .register_with_hardware(&config.engine.kind, primary_engine, primary_hw);
 
     for extra in &config.engines {
-        let engine = build_engine(&extra.kind, &extra.base_url, extra.timeout_ms);
+        let engine = build_extra_engine(extra)?;
         let hw = extra
             .hardware
             .as_deref()
@@ -205,13 +202,61 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn build_engine(kind: &str, base_url: &str, timeout_ms: Option<u64>) -> Arc<dyn Engine> {
+/// Build the primary engine from `[engine]` config.
+fn build_primary_engine(config: &maestro_core::Config) -> Result<Arc<dyn Engine>> {
+    let ec = &config.engine;
+    build_engine_from_parts(
+        &ec.kind,
+        &ec.base_url,
+        ec.timeout_ms,
+        ec.model.as_str(),
+        ec.n_gpu_layers.unwrap_or(99),
+        ec.context_size.unwrap_or(4096),
+    )
+}
+
+/// Build an extra engine from `[[engines]]` config.
+fn build_extra_engine(ec: &maestro_core::ExtraEngineConfig) -> Result<Arc<dyn Engine>> {
+    build_engine_from_parts(
+        &ec.kind,
+        &ec.base_url,
+        ec.timeout_ms,
+        ec.model.as_deref().unwrap_or(""),
+        ec.n_gpu_layers.unwrap_or(99),
+        ec.context_size.unwrap_or(4096),
+    )
+}
+
+fn build_engine_from_parts(
+    kind: &str,
+    base_url: &str,
+    timeout_ms: Option<u64>,
+    model_or_path: &str,
+    n_gpu_layers: u32,
+    context_size: u32,
+) -> Result<Arc<dyn Engine>> {
     let timeout = timeout_ms.unwrap_or(30_000);
     match kind {
-        "ollama" => Arc::new(OllamaEngine::new(base_url.to_string(), timeout)),
-        "llama_cpp" => Arc::new(LlamaCppEngine::new(base_url.to_string(), timeout)),
-        other => panic!(
-            "unsupported engine kind '{}' — supported: ollama, llama_cpp",
+        "ollama" => Ok(Arc::new(OllamaEngine::new(base_url.to_string(), timeout))),
+        "llama_cpp" => Ok(Arc::new(LlamaCppEngine::new(base_url.to_string(), timeout))),
+        "native" => {
+            if model_or_path.is_empty() {
+                anyhow::bail!(
+                    "native engine requires `model = \"/path/to/model.gguf\"` in config"
+                );
+            }
+            let engine = NativeEngine::load(model_or_path, n_gpu_layers, context_size, 2)
+                .with_context(|| {
+                    format!("failed to load native engine model from '{model_or_path}'")
+                })?;
+            Ok(Arc::new(engine))
+        }
+        "fake" => {
+            // Keep fake engine for tests — it lives in maestro-core.
+            Ok(Arc::new(maestro_core::engine::fake::FakeEngine::default()))
+        }
+        other => anyhow::bail!(
+            "unsupported engine kind '{}' — supported: ollama, llama_cpp, native, fake",
             other
         ),
     }

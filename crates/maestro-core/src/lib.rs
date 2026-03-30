@@ -68,15 +68,22 @@ pub struct ServerConfig {
 /// `[engine]` — which LLM backend to use and how to reach it.
 #[derive(Debug, Deserialize, Clone)]
 pub struct EngineConfig {
-    /// Backend identifier: `"ollama"`, `"fake"`, or a planned engine name.
+    /// Backend identifier: `"ollama"`, `"llamacpp"`, `"native"`, or `"fake"`.
     pub kind: String,
+    /// Base URL for HTTP-backed engines (ollama, llamacpp). Not used by `native`.
     pub base_url: String,
+    /// Model name (ollama/llamacpp) **or** path to a GGUF file (`native` engine).
     pub model: String,
-    /// Per-request timeout for the engine HTTP call (default 30 000 ms).
+    /// Per-request timeout for HTTP-backed engines (default 30 000 ms).
     pub timeout_ms: Option<u64>,
     /// Hardware tier: `"gpu"`, `"cpu"`, or `"any"` (default).
-    /// Used with `[hardware_routing]` to automatically spill to CPU under pressure.
     pub hardware: Option<String>,
+    // ── Native engine options (kind = "native") ──────────────────────────
+    /// Number of model layers to offload to GPU (Metal/CUDA).
+    /// 0 = CPU only, 99 = all layers on GPU (default for native engine).
+    pub n_gpu_layers: Option<u32>,
+    /// KV-cache context window in tokens (default 4096).
+    pub context_size: Option<u32>,
 }
 
 /// `[limits]` — request size and token-generation caps.
@@ -129,6 +136,12 @@ pub struct ExtraEngineConfig {
     pub timeout_ms: Option<u64>,
     /// Hardware tier: `"gpu"`, `"cpu"`, or `"any"` (default).
     pub hardware: Option<String>,
+    /// Path to GGUF file — only used when `kind = "native"`.
+    pub model: Option<String>,
+    /// GPU layer count for native engine (default 99).
+    pub n_gpu_layers: Option<u32>,
+    /// Context size for native engine in tokens (default 4096).
+    pub context_size: Option<u32>,
 }
 
 /// `[hardware_routing]` — automatic GPU→CPU spillover under memory pressure.
