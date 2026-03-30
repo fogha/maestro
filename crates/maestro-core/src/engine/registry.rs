@@ -52,16 +52,24 @@ impl HardwareTier {
 
 /// Internal storage entry for a registered engine backend.
 struct RegistryEntry {
-    engine:   Arc<dyn Engine>,
-    hardware: HardwareTier,
+    engine:       Arc<dyn Engine>,
+    hardware:     HardwareTier,
+    /// For native engines: layers offloaded to GPU.
+    n_gpu_layers: Option<u32>,
+    /// For native engines: KV-cache context size.
+    context_size: Option<u32>,
 }
 
-/// Named engine entry exposed via public API (e.g. status endpoint).
+/// Named engine entry exposed via public API (e.g. status / models/detail endpoint).
 #[derive(Clone)]
 pub struct EngineEntry {
-    pub name:     String,
-    pub engine:   Arc<dyn Engine>,
-    pub hardware: HardwareTier,
+    pub name:         String,
+    pub engine:       Arc<dyn Engine>,
+    pub hardware:     HardwareTier,
+    /// Some(n) for native engines.
+    pub n_gpu_layers: Option<u32>,
+    /// Some(n) for native engines.
+    pub context_size: Option<u32>,
 }
 
 // ── Registry ─────────────────────────────────────────────────────────────
@@ -218,14 +226,16 @@ impl EngineRegistry {
             .collect()
     }
 
-    /// All engine entries with hardware tier info (for status / introspection).
+    /// All engine entries with hardware tier and native-engine metadata.
     pub fn all_entries(&self) -> Vec<EngineEntry> {
         self.entries
             .iter()
             .map(|(name, e)| EngineEntry {
-                name:     name.clone(),
-                engine:   e.engine.clone(),
-                hardware: e.hardware,
+                name:         name.clone(),
+                engine:       e.engine.clone(),
+                hardware:     e.hardware,
+                n_gpu_layers: e.n_gpu_layers,
+                context_size: e.context_size,
             })
             .collect()
     }
@@ -335,7 +345,38 @@ impl RegistryBuilder {
         hardware: HardwareTier,
     ) -> Self {
         info!(engine = name, hardware = hardware.as_str(), "registered engine backend");
-        self.entries.insert(name.to_string(), RegistryEntry { engine, hardware });
+        self.entries.insert(
+            name.to_string(),
+            RegistryEntry { engine, hardware, n_gpu_layers: None, context_size: None },
+        );
+        self
+    }
+
+    /// Register a native engine, storing its GPU/context metadata for introspection.
+    pub fn register_native(
+        mut self,
+        name: &str,
+        engine: Arc<dyn Engine>,
+        hardware: HardwareTier,
+        n_gpu_layers: u32,
+        context_size: u32,
+    ) -> Self {
+        info!(
+            engine = name,
+            hardware = hardware.as_str(),
+            n_gpu_layers,
+            context_size,
+            "registered native engine"
+        );
+        self.entries.insert(
+            name.to_string(),
+            RegistryEntry {
+                engine,
+                hardware,
+                n_gpu_layers: Some(n_gpu_layers),
+                context_size: Some(context_size),
+            },
+        );
         self
     }
 

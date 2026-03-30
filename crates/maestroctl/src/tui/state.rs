@@ -7,11 +7,13 @@ pub const AUTO_MODEL: &str = "auto";
 /// Max samples kept in dashboard ring buffers (one per poll tick).
 const HISTORY_CAP: usize = 60;
 
-/// Top-level view mode: chat interface or dashboard.
+/// Top-level view mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
     Chat,
     Dashboard,
+    /// Per-model detail table: state, hardware, size, GPU config.
+    Models,
 }
 
 /// Parsed subset of the Prometheus `/metrics` endpoint.
@@ -73,6 +75,10 @@ pub struct App {
     pub metrics_snapshot: Option<MetricsSnapshot>,
     pub active_simulations: usize,
     pub recent_traces: Vec<TraceEntry>,
+    /// Rich model detail from `/v1/models/detail` — drives the Models tab.
+    pub models_detail: Vec<ModelDetailEntry>,
+    /// Which row is highlighted in the Models tab.
+    pub models_detail_cursor: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,6 +192,26 @@ pub struct EngineInfo {
     pub default: bool,
 }
 
+/// Rich model detail returned by `GET /v1/models/detail`.
+#[derive(Debug, Deserialize, Clone)]
+#[allow(dead_code)]
+pub struct ModelDetailEntry {
+    pub id: String,
+    pub engine: String,
+    pub hardware: String,
+    pub state: String,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub size_display: Option<String>,
+    #[serde(default)]
+    pub n_gpu_layers: Option<u32>,
+    #[serde(default)]
+    pub context_size: Option<u32>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
 /// Timing info for a trace record.
 #[derive(Debug, Deserialize, Clone, Default)]
 #[allow(dead_code)]
@@ -253,6 +279,8 @@ impl App {
             metrics_snapshot: None,
             active_simulations: 0,
             recent_traces: Vec::new(),
+            models_detail: Vec::new(),
+            models_detail_cursor: 0,
         }
     }
 

@@ -58,8 +58,21 @@ async fn main() -> Result<()> {
         .map(HardwareTier::parse)
         .unwrap_or_default();
 
-    let mut registry_builder = EngineRegistry::builder(&config.engine.kind)
-        .register_with_hardware(&config.engine.kind, primary_engine, primary_hw);
+    let mut registry_builder = EngineRegistry::builder(&config.engine.kind);
+
+    // Register primary engine, preserving native GPU/context metadata for the
+    // models/detail endpoint.
+    registry_builder = if config.engine.kind == "native" {
+        registry_builder.register_native(
+            &config.engine.kind,
+            primary_engine,
+            primary_hw,
+            config.engine.n_gpu_layers.unwrap_or(99),
+            config.engine.context_size.unwrap_or(4096),
+        )
+    } else {
+        registry_builder.register_with_hardware(&config.engine.kind, primary_engine, primary_hw)
+    };
 
     for extra in &config.engines {
         let engine = build_extra_engine(extra)?;
@@ -68,7 +81,17 @@ async fn main() -> Result<()> {
             .as_deref()
             .map(HardwareTier::parse)
             .unwrap_or_default();
-        registry_builder = registry_builder.register_with_hardware(&extra.name, engine, hw);
+        registry_builder = if extra.kind == "native" {
+            registry_builder.register_native(
+                &extra.name,
+                engine,
+                hw,
+                extra.n_gpu_layers.unwrap_or(99),
+                extra.context_size.unwrap_or(4096),
+            )
+        } else {
+            registry_builder.register_with_hardware(&extra.name, engine, hw)
+        };
     }
 
     for rule in &config.routing {

@@ -27,6 +27,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/trace/{id}", get(health::trace_by_id))
         .route("/traces", get(health::traces))
         .route("/v1/models", get(models::list_models).delete(models::delete_model))
+        .route("/v1/models/detail", get(models::list_models_detail))
         .route("/v1/models/pull", post(models::pull_model))
         .route("/v1/models/load", post(models::load_model))
         .route("/v1/models/unload", post(models::unload_model))

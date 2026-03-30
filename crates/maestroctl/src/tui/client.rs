@@ -1,4 +1,4 @@
-use super::state::{ChatMeta, DaemonStatus, MetricsSnapshot, ModelEntry, TraceEntry};
+use super::state::{ChatMeta, DaemonStatus, MetricsSnapshot, ModelDetailEntry, ModelEntry, TraceEntry};
 use futures_util::StreamExt;
 use reqwest::Client;
 use tokio::sync::mpsc;
@@ -49,6 +49,38 @@ pub async fn fetch_models(client: &Client, base: &str) -> Result<Vec<ModelEntry>
         .collect();
 
     Ok(models)
+}
+
+/// Fetch rich model detail from /v1/models/detail.
+pub async fn fetch_models_detail(
+    client: &Client,
+    base: &str,
+) -> Result<Vec<ModelDetailEntry>, String> {
+    let resp = client
+        .get(format!("{base}/v1/models/detail"))
+        .send()
+        .await
+        .map_err(|e| format!("connection failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("parse error: {e}"))?;
+
+    let arr = body
+        .get("models")
+        .and_then(|m| m.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(arr
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<ModelDetailEntry>(v).ok())
+        .collect())
 }
 
 /// Streamed chat token or metadata.

@@ -17,6 +17,53 @@ use tracing::info;
 
 use crate::state::AppState;
 
+/// `GET /v1/models/detail` — per-model detail: engine, hardware tier, state, size, GPU config.
+///
+/// Unlike `/v1/models` (OpenAI list), this endpoint is Maestro-specific and is designed for
+/// the TUI models tab and programmatic introspection.  It aggregates:
+///   - All engine entries from the registry (hardware tier, native GPU config)
+///   - `list_loaded_models()` from each engine (which models are actually in memory)
+///   - `ModelStore` state (hot/warming/cold/cooling)
+pub async fn list_models_detail(state: State<Arc<AppState>>) -> Json<Value> {
+    let entries = state.engine_registry.all_entries();
+    let default_name = state.engine_registry.default_name().to_string();
+
+    let mut result: Vec<Value> = Vec::new();
+
+    for entry in &entries {
+        let loaded = entry.engine.list_loaded_models().await;
+        for info in loaded {
+            let store_state = state.model_store.get_state(&info.name).to_string();
+
+            let size_display = info.size_bytes.map(|b| format_bytes(b));
+
+            result.push(json!({
+                "id":           info.name,
+                "engine":       entry.name,
+                "hardware":     entry.hardware.as_str(),
+                "state":        store_state,
+                "size_bytes":   info.size_bytes,
+                "size_display": size_display,
+                "n_gpu_layers": entry.n_gpu_layers,
+                "context_size": entry.context_size,
+                "is_default":   entry.name == default_name,
+            }));
+        }
+    }
+
+    Json(json!({ "models": result }))
+}
+
+fn format_bytes(b: u64) -> String {
+    if b >= 1 << 30 {
+        format!("{:.1} GB", b as f64 / (1u64 << 30) as f64)
+    } else if b >= 1 << 20 {
+        format!("{:.0} MB", b as f64 / (1u64 << 20) as f64)
+    } else {
+        format!("{} KB", b / 1024)
+    }
+}
+
 /// `GET /v1/models` — returns available models in OpenAI list format.
 pub async fn list_models(state: State<Arc<AppState>>) -> Json<Value> {
     let models = state.engine.list_models().await;

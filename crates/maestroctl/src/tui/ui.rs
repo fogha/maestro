@@ -10,8 +10,9 @@ use super::state::{App, InputMode, Panel, Role, ViewMode, AUTO_MODEL};
 
 pub fn draw(f: &mut Frame, app: &App) {
     match app.view_mode {
-        ViewMode::Chat => draw_chat_view(f, app),
+        ViewMode::Chat      => draw_chat_view(f, app),
         ViewMode::Dashboard => draw_dashboard_view(f, app),
+        ViewMode::Models    => draw_models_view(f, app),
     }
 }
 
@@ -1363,6 +1364,8 @@ fn draw_help_bar(f: &mut Frame, app: &App, area: Rect) {
             label("scroll"),
             key("^D/F2"),
             label("dashboard"),
+            key("m/F3"),
+            label("models"),
             key("^P"),
             label("pull"),
             key("^L"),
@@ -1377,6 +1380,184 @@ fn draw_help_bar(f: &mut Frame, app: &App, area: Rect) {
     };
     let paragraph = Paragraph::new(help);
     f.render_widget(paragraph, area);
+}
+
+// ── Models view ──────────────────────────────────────────────────────
+
+fn draw_models_view(f: &mut Frame, app: &App) {
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),  // header
+            Constraint::Min(10),    // table
+            Constraint::Length(1),  // help bar
+        ])
+        .split(f.area());
+
+    draw_models_header(f, app, outer[0]);
+    draw_models_detail_table(f, app, outer[1]);
+    draw_models_help(f, outer[2]);
+}
+
+fn draw_models_header(f: &mut Frame, app: &App, area: Rect) {
+    let n = app.models_detail.len();
+    let hot = app
+        .models_detail
+        .iter()
+        .filter(|m| m.state == "hot")
+        .count();
+
+    let spans = vec![
+        Span::styled(
+            "  MAESTRO MODELS  ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(format!("{n} model(s)"), Style::default().fg(Color::White)),
+        sep(),
+        Span::styled(
+            format!("{hot} hot"),
+            Style::default().fg(if hot > 0 { Color::Green } else { Color::DarkGray }),
+        ),
+    ];
+
+    let block = Block::default().borders(Borders::ALL).border_style(
+        Style::default().fg(Color::Cyan),
+    );
+    let p = Paragraph::new(Line::from(spans)).block(block);
+    f.render_widget(p, area);
+}
+
+fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .title(" Models  [↑↓/jk] navigate  [Esc/q] back ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+
+    let widths = [
+        Constraint::Min(28),       // NAME
+        Constraint::Length(10),    // ENGINE
+        Constraint::Length(7),     // HW
+        Constraint::Length(9),     // STATE
+        Constraint::Length(9),     // SIZE
+        Constraint::Length(10),    // GPU LAYERS
+        Constraint::Length(8),     // CONTEXT
+        Constraint::Length(9),     // DEFAULT
+    ];
+
+    let header = Row::new(vec![
+        Cell::from("NAME").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("ENGINE").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("HW").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("STATE").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("SIZE").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("GPU LYRS").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("CTX").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+        Cell::from("DEFAULT").style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD)),
+    ])
+    .bottom_margin(1);
+
+    let rows: Vec<Row> = if app.models_detail.is_empty() {
+        vec![Row::new(vec![Cell::from(Span::styled(
+            "  no models loaded — is maestrod running?",
+            Style::default().fg(Color::DarkGray),
+        ))])]
+    } else {
+        app.models_detail
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let selected = i == app.models_detail_cursor;
+
+                let state_color = match m.state.as_str() {
+                    "hot"     => Color::Green,
+                    "warming" => Color::Yellow,
+                    "cooling" => Color::Yellow,
+                    "cold"    => Color::DarkGray,
+                    _         => Color::Gray,
+                };
+                let state_indicator = match m.state.as_str() {
+                    "hot"     => "● hot",
+                    "warming" => "◑ warming",
+                    "cooling" => "◑ cooling",
+                    _         => "○ cold",
+                };
+
+                let hw_color = match m.hardware.as_str() {
+                    "gpu" => Color::Magenta,
+                    "cpu" => Color::Blue,
+                    _     => Color::Gray,
+                };
+
+                let default_cell = if m.is_default {
+                    Cell::from(Span::styled("✓ default", Style::default().fg(Color::Cyan)))
+                } else {
+                    Cell::from(Span::raw(""))
+                };
+
+                let row_style = if selected {
+                    Style::default().bg(Color::DarkGray)
+                } else {
+                    Style::default()
+                };
+
+                Row::new(vec![
+                    Cell::from(truncate(&m.id, 26)).style(Style::default().fg(Color::White)),
+                    Cell::from(truncate(&m.engine, 9)).style(Style::default().fg(Color::Cyan)),
+                    Cell::from(m.hardware.as_str()).style(Style::default().fg(hw_color)),
+                    Cell::from(state_indicator).style(Style::default().fg(state_color)),
+                    Cell::from(
+                        m.size_display
+                            .as_deref()
+                            .unwrap_or("—")
+                            .to_string(),
+                    )
+                    .style(Style::default().fg(Color::White)),
+                    Cell::from(
+                        m.n_gpu_layers
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .style(Style::default().fg(Color::Yellow)),
+                    Cell::from(
+                        m.context_size
+                            .map(|c| format!("{}", c))
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .style(Style::default().fg(Color::DarkGray)),
+                    default_cell,
+                ])
+                .style(row_style)
+            })
+            .collect()
+    };
+
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .column_spacing(1);
+
+    f.render_widget(table, area);
+}
+
+fn draw_models_help(f: &mut Frame, area: Rect) {
+    let help = Line::from(vec![
+        Span::raw(" "),
+        key("↑↓/jk"),
+        label("navigate"),
+        key("m/F3"),
+        label("toggle models"),
+        key("^D/F2"),
+        label("dashboard"),
+        key("Esc/q"),
+        label("back to chat"),
+        key("^C"),
+        label("quit"),
+    ]);
+    f.render_widget(Paragraph::new(help), area);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────

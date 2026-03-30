@@ -17,10 +17,11 @@ use tokio::sync::mpsc;
 /// All data fetched in one background poll cycle.  Returned via an mpsc channel
 /// so the HTTP work never blocks the keyboard-input arm of the event loop.
 struct PollData {
-    status:  Result<state::DaemonStatus,      String>,
-    models:  Result<Vec<state::ModelEntry>,   String>,
-    traces:  Result<Vec<state::TraceEntry>,   String>,
-    metrics: Result<state::MetricsSnapshot,   String>,
+    status:         Result<state::DaemonStatus,           String>,
+    models:         Result<Vec<state::ModelEntry>,        String>,
+    models_detail:  Result<Vec<state::ModelDetailEntry>,  String>,
+    traces:         Result<Vec<state::TraceEntry>,        String>,
+    metrics:        Result<state::MetricsSnapshot,        String>,
 }
 
 /// Fetch all status data concurrently (tokio::join!), then send the result
@@ -31,15 +32,15 @@ async fn poll_background(
     base_url: String,
     tx: mpsc::UnboundedSender<PollData>,
 ) {
-    // All four requests run in parallel — worst-case latency is
-    // max(each timeout) instead of sum(each timeout).
-    let (status, models, traces, metrics) = tokio::join!(
+    // All five requests run in parallel.
+    let (status, models, models_detail, traces, metrics) = tokio::join!(
         client::fetch_status(&http, &base_url),
         client::fetch_models(&http, &base_url),
+        client::fetch_models_detail(&http, &base_url),
         client::fetch_traces(&http, &base_url),
         client::fetch_metrics(&http, &base_url),
     );
-    let _ = tx.send(PollData { status, models, traces, metrics });
+    let _ = tx.send(PollData { status, models, models_detail, traces, metrics });
 }
 
 /// Apply a completed `PollData` batch to the app state.
@@ -54,6 +55,13 @@ fn apply_poll(app: &mut App, data: PollData) {
         Err(e) => { app.status_error = Some(e); }
     }
     if let Ok(models) = data.models { app.models = models; }
+    if let Ok(detail) = data.models_detail {
+        // Clamp cursor to valid range when model list changes.
+        if !detail.is_empty() && app.models_detail_cursor >= detail.len() {
+            app.models_detail_cursor = detail.len() - 1;
+        }
+        app.models_detail = detail;
+    }
     if let Ok(traces) = data.traces { app.recent_traces = traces; }
     if let Ok(snap) = data.metrics {
         let req_delta = snap.requests_total.saturating_sub(app.prev_requests_total);
@@ -246,15 +254,47 @@ async fn handle_key(
         return;
     }
 
+    // ── Global tab switching ─────────────────────────────────────────────
+    // Ctrl+D / F2  → toggle Dashboard ↔ Chat
+    // m / F3       → Models tab (from any view)
+    // Esc (in Models) → back to Chat
     let toggle_dashboard = (key.modifiers.contains(KeyModifiers::CONTROL)
         && key.code == KeyCode::Char('d'))
         || key.code == KeyCode::Char('\x04')
         || key.code == KeyCode::F(2);
     if toggle_dashboard {
         app.view_mode = match app.view_mode {
-            ViewMode::Chat => ViewMode::Dashboard,
+            ViewMode::Chat | ViewMode::Models => ViewMode::Dashboard,
             ViewMode::Dashboard => ViewMode::Chat,
         };
+        return;
+    }
+
+    if key.code == KeyCode::Char('m') || key.code == KeyCode::F(3) {
+        app.view_mode = match app.view_mode {
+            ViewMode::Models => ViewMode::Chat,
+            _ => ViewMode::Models,
+        };
+        return;
+    }
+
+    // ── Models tab navigation ────────────────────────────────────────────
+    if app.view_mode == ViewMode::Models {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                app.models_detail_cursor = app.models_detail_cursor.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if !app.models_detail.is_empty() {
+                    app.models_detail_cursor =
+                        (app.models_detail_cursor + 1).min(app.models_detail.len() - 1);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('q') => {
+                app.view_mode = ViewMode::Chat;
+            }
+            _ => {}
+        }
         return;
     }
 
@@ -294,6 +334,8 @@ async fn handle_key(
             InputMode::PullModel => handle_pull_input(app, key, chat_http),
             InputMode::Chat => handle_chat_input(app, key, chat_http, chat_tx).await,
         },
+        // Models view navigation is handled in the early-return block above.
+        ViewMode::Models => {}
     }
 }
 
