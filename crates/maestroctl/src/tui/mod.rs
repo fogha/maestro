@@ -271,8 +271,8 @@ async fn handle_key(
     }
 
     // ── Global tab switching ─────────────────────────────────────────────
-    // Ctrl+D / F2    → toggle Dashboard ↔ Chat
-    // Ctrl+M / F3    → Models tab (from any view)
+    // Ctrl+D / F2     → toggle Dashboard ↔ Chat
+    // Ctrl+O / F3     → Models tab (from any view)
     // Esc (in Models) → back to Chat
     let toggle_dashboard = (key.modifiers.contains(KeyModifiers::CONTROL)
         && key.code == KeyCode::Char('d'))
@@ -286,9 +286,9 @@ async fn handle_key(
         return;
     }
 
-    // Ctrl+M / F3 → toggle Models tab from any view.
+    // Ctrl+O / F3 → toggle Models tab from any view.
     let open_models = key.code == KeyCode::F(3)
-        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('m'));
+        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o'));
     if open_models {
         app.view_mode = match app.view_mode {
             ViewMode::Models => ViewMode::Chat,

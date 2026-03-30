@@ -186,6 +186,7 @@ impl Engine for NativeEngine {
             vec![LoadedModelInfo {
                 name,
                 size_bytes: std::fs::metadata(&path).ok().map(|m| m.len()),
+                size_vram: None,
                 expires_at: None,
             }]
         })

@@ -139,7 +139,7 @@ async fn dispatch_remote(cli: &Cli) -> ExitCode {
     match &cli.command {
         Commands::Health => get_json(&client, &format!("{base}/health")).await,
         Commands::Status => get_json(&client, &format!("{base}/status")).await,
-        Commands::Models => get_json(&client, &format!("{base}/v1/models")).await,
+        Commands::Models => list_models(&client, base).await,
         Commands::Metrics => get_text(&client, &format!("{base}/metrics")).await,
         Commands::Trace { id } => get_json(&client, &format!("{base}/trace/{id}")).await,
         Commands::Pull { model } => pull_model(&client, base, model).await,
@@ -148,6 +148,84 @@ async fn dispatch_remote(cli: &Cli) -> ExitCode {
         Commands::Delete { model } => delete_model(&client, base, model).await,
         Commands::Validate { .. } | Commands::Tui | Commands::Dashboard => unreachable!(),
     }
+}
+
+async fn list_models(client: &reqwest::Client, base: &str) -> ExitCode {
+    let url = format!("{base}/v1/models/detail");
+    let resp = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Connection failed: {e}");
+            eprintln!("Is maestrod running at {base}?");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        eprintln!("HTTP {status}: {body}");
+        return ExitCode::FAILURE;
+    }
+
+    let body: serde_json::Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("Failed to parse response: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let models = body
+        .get("models")
+        .and_then(|m| m.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    if models.is_empty() {
+        println!("No models found. Is Ollama running?");
+        return ExitCode::SUCCESS;
+    }
+
+    // Header
+    println!(
+        "\n{:<32} {:<10} {:<6} {:<9} {:<10} {:<10}",
+        "MODEL", "ENGINE", "HW", "STATE", "SIZE", "VRAM"
+    );
+    println!("{}", "─".repeat(82));
+
+    for m in &models {
+        let id = m["id"].as_str().unwrap_or("?");
+        let engine = m["engine"].as_str().unwrap_or("?");
+        let hw = m["hardware"].as_str().unwrap_or("?");
+        let state = m["state"].as_str().unwrap_or("?");
+        let size = m["size_display"].as_str().unwrap_or("—");
+        let vram = m["size_vram_display"].as_str().unwrap_or("—");
+        let is_default = m["is_default"].as_bool().unwrap_or(false);
+
+        let state_icon = match state {
+            "Hot" | "hot" => "● hot    ",
+            "Warming" | "warming" => "◑ warming",
+            "Cooling" | "cooling" => "◑ cooling",
+            _ => "○ cold   ",
+        };
+
+        let default_tag = if is_default { " (default)" } else { "" };
+
+        println!(
+            "{:<32} {:<10} {:<6} {:<9} {:<10} {:<10}{}",
+            &id[..id.len().min(31)],
+            engine,
+            hw,
+            state_icon,
+            size,
+            vram,
+            default_tag
+        );
+    }
+    println!();
+
+    ExitCode::SUCCESS
 }
 
 async fn get_json(client: &reqwest::Client, url: &str) -> ExitCode {

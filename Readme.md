@@ -207,43 +207,27 @@ maestroctl --url http://192.168.1.10:8080 status
 
 `maestroctl tui` — a full terminal interface for monitoring and interacting with Maestro.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  MAESTRO  │ healthy │ pressure: green │ mem: 6200/16384MB       │
-├──────────────┬──────────────────────────────────────────────────┤
-│  Models      │  Chat                                           │
-│              │                                                  │
-│  ▸ auto      │  you: What is Rust?                             │
-│    (smart)   │                                                  │
-│              │  llama3.2:3b: Rust is a systems programming     │
-│  llama3.2:3b │  language focused on safety and performance...  │
-│    hot 2048MB│                                                  │
-│              │  ── trc_abc │ mode=normal │ ttft=142ms │ hot ── │
-│  qwen2.5:3b  │                                                  │
-│    cold      │                                                  │
-├──────────────┤                                                  │
-│  Scheduler   │                                                  │
-│  Active: 0/1 │                                                  │
-│  Queued: 0/16│                                                  │
-├──────────────┴──────────────────────────────────────────────────┤
-│  [auto] ▸ _                                                     │
-├─────────────────────────────────────────────────────────────────┤
-│  Tab model  Enter send  ^P pull  ^L load  ^U unload  ^C quit   │
-└─────────────────────────────────────────────────────────────────┘
-```
+**Chat view** — per-model conversations with live streaming, trace metadata, and in-line model management:
 
-- Per-model chat history — switching models preserves each conversation
-- Auto-routing — defaults to `auto`, assistant label shows which model responded
-- Live monitoring — pressure, memory, swap, GPU, scheduler refresh every 3s
-- In-line model management — pull, load, unload without leaving the TUI
+![Chat view](assets/chat.png)
+
+**Dashboard** — real-time memory/swap/GPU pressure, scheduler state, live request table, and throughput sparklines:
+
+![Dashboard](assets/dashboard.png)
+
+**Models tab** (`Ctrl+O` / `F3`) — browse all registered models with engine, state, size, and hardware info:
+
+![Models](assets/models.png)
 
 | Key | Action |
 |---|---|
-| `Tab` | Cycle models |
+| `Tab` | Cycle models (auto → model1 → …) |
 | `Enter` | Send message |
+| `Ctrl+O` / `F3` | Open Models tab |
+| `Ctrl+D` / `F2` | Toggle Dashboard |
 | `Ctrl+P` | Pull a new model |
 | `Ctrl+L` / `Ctrl+U` | Load / unload selected model |
-| `Esc` | Cancel stream / exit prompt |
+| `Esc` | Cancel stream / go back |
 | `Ctrl+C` | Quit |
 
 ## HTTP API

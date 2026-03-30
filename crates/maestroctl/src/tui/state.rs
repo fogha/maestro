@@ -205,6 +205,10 @@ pub struct ModelDetailEntry {
     #[serde(default)]
     pub size_display: Option<String>,
     #[serde(default)]
+    pub size_vram: Option<u64>,
+    #[serde(default)]
+    pub size_vram_display: Option<String>,
+    #[serde(default)]
     pub n_gpu_layers: Option<u32>,
     #[serde(default)]
     pub context_size: Option<u32>,

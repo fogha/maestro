@@ -21,8 +21,8 @@ use crate::state::AppState;
 ///
 /// Unlike `/v1/models` (OpenAI list), this endpoint is Maestro-specific and is designed for
 /// the TUI models tab and programmatic introspection.  It aggregates:
-///   - All engine entries from the registry (hardware tier, native GPU config)
-///   - `list_loaded_models()` from each engine (which models are actually in memory)
+///   - All available models from each engine (`list_models`)
+///   - Which models are currently loaded in memory (`list_loaded_models`)
 ///   - `ModelStore` state (hot/warming/cold/cooling)
 pub async fn list_models_detail(state: State<Arc<AppState>>) -> Json<Value> {
     let entries = state.engine_registry.all_entries();
@@ -31,22 +31,47 @@ pub async fn list_models_detail(state: State<Arc<AppState>>) -> Json<Value> {
     let mut result: Vec<Value> = Vec::new();
 
     for entry in &entries {
-        let loaded = entry.engine.list_loaded_models().await;
-        for info in loaded {
-            let store_state = state.model_store.get_state(&info.name).to_string();
+        // Fetch all available models and currently-loaded models in parallel.
+        let (available, loaded) = tokio::join!(
+            entry.engine.list_models(),
+            entry.engine.list_loaded_models(),
+        );
 
-            let size_display = info.size_bytes.map(format_bytes);
+        // Build a quick lookup of loaded model names for O(1) checks.
+        let loaded_names: std::collections::HashSet<String> =
+            loaded.iter().map(|l| l.name.clone()).collect();
+
+        for model in available {
+            let loaded_info = loaded.iter().find(|l| l.name == model.id);
+
+            // Prefer size from the loaded info if available (more precise).
+            let size_bytes = loaded_info.and_then(|l| l.size_bytes).or(model.size_bytes);
+            let size_vram = loaded_info.and_then(|l| l.size_vram);
+
+            // If actively loaded in the engine, the store state may be Hot/Warming;
+            // otherwise use whatever ModelStore says (Cold by default).
+            let store_state = if loaded_names.contains(&model.id) {
+                let s = state.model_store.get_state(&model.id).to_string();
+                if s == "Cold" { "Hot".to_string() } else { s }
+            } else {
+                state.model_store.get_state(&model.id).to_string()
+            };
+
+            let size_display = size_bytes.map(format_bytes);
+            let size_vram_display = size_vram.map(format_bytes);
 
             result.push(json!({
-                "id":           info.name,
-                "engine":       entry.name,
-                "hardware":     entry.hardware.as_str(),
-                "state":        store_state,
-                "size_bytes":   info.size_bytes,
-                "size_display": size_display,
-                "n_gpu_layers": entry.n_gpu_layers,
-                "context_size": entry.context_size,
-                "is_default":   entry.name == default_name,
+                "id":                model.id,
+                "engine":            entry.name,
+                "hardware":          entry.hardware.as_str(),
+                "state":             store_state,
+                "size_bytes":        size_bytes,
+                "size_display":      size_display,
+                "size_vram":         size_vram,
+                "size_vram_display": size_vram_display,
+                "n_gpu_layers":      entry.n_gpu_layers,
+                "context_size":      entry.context_size,
+                "is_default":        entry.name == default_name,
             }));
         }
     }

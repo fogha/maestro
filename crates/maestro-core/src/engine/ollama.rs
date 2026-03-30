@@ -89,6 +89,11 @@ impl Engine for OllamaEngine {
                 .map(|m| crate::model_store::LoadedModelInfo {
                     name: m.name,
                     size_bytes: Some(m.size),
+                    size_vram: if m.size_vram > 0 {
+                        Some(m.size_vram)
+                    } else {
+                        None
+                    },
                     expires_at: Some(m.expires_at),
                 })
                 .collect()
@@ -380,6 +385,8 @@ struct OllamaPsModel {
     name: String,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    size_vram: u64,
     #[serde(default)]
     expires_at: String,
 }

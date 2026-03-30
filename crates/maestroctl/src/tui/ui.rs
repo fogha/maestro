@@ -827,6 +827,8 @@ fn draw_dashboard_help(f: &mut Frame, _app: &App, area: Rect) {
         Span::raw(" "),
         key("^D/F2"),
         label("chat"),
+        key("^O/F3"),
+        label("models"),
         key("A"),
         label("spawn test agent"),
         key("^C"),
@@ -1410,6 +1412,18 @@ fn build_welcome(current_model: &str) -> Vec<Line<'static>> {
                 Style::default().fg(Color::DarkGray),
             ),
         ]),
+        Line::from(vec![
+            Span::styled(
+                "    ^O/F3",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "    Browse and manage loaded models",
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]),
         Line::from(""),
         Line::from(Span::styled(
             "  Each model keeps its own chat history.",
@@ -1529,7 +1543,7 @@ fn draw_help_bar(f: &mut Frame, app: &App, area: Rect) {
             label("scroll"),
             key("^D/F2"),
             label("dashboard"),
-            key("F3"),
+            key("^O/F3"),
             label("models"),
             key("^P"),
             label("pull"),
@@ -1612,7 +1626,7 @@ fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(7),  // HW
         Constraint::Length(9),  // STATE
         Constraint::Length(9),  // SIZE
-        Constraint::Length(10), // GPU LAYERS
+        Constraint::Length(10), // VRAM
         Constraint::Length(8),  // CONTEXT
         Constraint::Length(9),  // DEFAULT
     ];
@@ -1643,7 +1657,7 @@ fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
         ),
-        Cell::from("GPU LYRS").style(
+        Cell::from("VRAM").style(
             Style::default()
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
@@ -1713,11 +1727,12 @@ fn draw_models_detail_table(f: &mut Frame, app: &App, area: Rect) {
                     Cell::from(m.size_display.as_deref().unwrap_or("—").to_string())
                         .style(Style::default().fg(Color::White)),
                     Cell::from(
-                        m.n_gpu_layers
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| "—".to_string()),
+                        m.size_vram_display
+                            .as_deref()
+                            .unwrap_or("—")
+                            .to_string(),
                     )
-                    .style(Style::default().fg(Color::Yellow)),
+                    .style(Style::default().fg(Color::Magenta)),
                     Cell::from(
                         m.context_size
                             .map(|c| format!("{}", c))
@@ -1744,7 +1759,7 @@ fn draw_models_help(f: &mut Frame, area: Rect) {
         Span::raw(" "),
         key("↑↓/jk"),
         label("navigate"),
-        key("^M/F3"),
+        key("^O/F3"),
         label("models"),
         key("^D/F2"),
         label("dashboard"),

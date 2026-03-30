@@ -30,6 +30,8 @@ impl std::fmt::Display for ModelState {
 pub struct LoadedModelInfo {
     pub name: String,
     pub size_bytes: Option<u64>,
+    /// VRAM actually used by this model (Ollama: `size_vram` from `/api/ps`).
+    pub size_vram: Option<u64>,
     pub expires_at: Option<String>,
 }
 
@@ -414,6 +416,7 @@ mod tests {
         store.sync_from_engine(&[LoadedModelInfo {
             name: "new-model".to_string(),
             size_bytes: Some(2_000_000_000),
+            size_vram: None,
             expires_at: None,
         }]);
 
