@@ -4,7 +4,7 @@ use maestro_core::Config;
 use maestro_core::engine::Engine;
 use maestro_core::engine::llamacpp::LlamaCppEngine;
 use maestro_core::engine::ollama::OllamaEngine;
-use maestro_core::engine::registry::EngineRegistry;
+use maestro_core::engine::registry::{EngineRegistry, HardwareTier};
 use maestro_core::metrics::Metrics;
 use maestro_core::model_store::{ModelStore, ResidencyConfig};
 use maestro_core::planner::{Planner, PlannerThresholds};
@@ -15,6 +15,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tracing::info;
 
+use maestrod::sandbox::ResourceSandbox;
 use maestrod::state::AppState;
 
 #[derive(Parser)]
@@ -53,12 +54,24 @@ async fn main() -> Result<()> {
         config.engine.timeout_ms,
     );
 
-    let mut registry_builder =
-        EngineRegistry::builder(&config.engine.kind).register(&config.engine.kind, primary_engine);
+    let primary_hw = config
+        .engine
+        .hardware
+        .as_deref()
+        .map(HardwareTier::parse)
+        .unwrap_or_default();
+
+    let mut registry_builder = EngineRegistry::builder(&config.engine.kind)
+        .register_with_hardware(&config.engine.kind, primary_engine, primary_hw);
 
     for extra in &config.engines {
         let engine = build_engine(&extra.kind, &extra.base_url, extra.timeout_ms);
-        registry_builder = registry_builder.register(&extra.name, engine);
+        let hw = extra
+            .hardware
+            .as_deref()
+            .map(HardwareTier::parse)
+            .unwrap_or_default();
+        registry_builder = registry_builder.register_with_hardware(&extra.name, engine, hw);
     }
 
     for rule in &config.routing {
@@ -137,6 +150,12 @@ async fn main() -> Result<()> {
     };
     let model_store = Arc::new(ModelStore::new(residency_config));
 
+    let sandbox = ResourceSandbox::new(
+        &config.engine.base_url,
+        config.sandbox.engine_nice,
+        config.sandbox.engine_nice_idle,
+    );
+
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let state = Arc::new(AppState {
         config: config.clone(),
@@ -149,6 +168,7 @@ async fn main() -> Result<()> {
         planner,
         model_store: model_store.clone(),
         resource_snapshot,
+        sandbox,
     });
 
     {

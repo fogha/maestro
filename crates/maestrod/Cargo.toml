@@ -25,6 +25,7 @@ tokio-util = "0.7"
 uuid = { version = "1.10", features = ["v4"] }
 chrono = "0.4"
 parking_lot = "0.12"
+libc = "0.2"
 
 [dev-dependencies]
 axum = { version = "0.8.8", features = ["json"] }

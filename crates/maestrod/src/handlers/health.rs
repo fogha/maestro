@@ -65,9 +65,12 @@ pub async fn status(state: State<Arc<AppState>>) -> Json<Value> {
         "mode": format!("{}", snapshot.pressure_level),
         "pressure": {
             "level": snapshot.pressure_level,
+            "native_pressure": snapshot.native_pressure,
             "mem_available_mb": snapshot.mem_available_mb,
+            "mem_total_mb": snapshot.mem_total_mb,
             "swap_used_mb": snapshot.swap_used_mb,
             "swap_delta_mb": snapshot.swap_delta_mb,
+            "gpu_available_mb": snapshot.gpu_available_mb,
             "captured_at": snapshot.captured_at
         },
         "engines": engines_json,
@@ -110,4 +113,18 @@ pub async fn trace_by_id(state: State<Arc<AppState>>, Path(id): Path<String>) ->
             (StatusCode::NOT_FOUND, Json(json!(err))).into_response()
         }
     }
+}
+
+/// `GET /traces?limit=N` — return the most recent N trace records (default 30, max 100).
+pub async fn traces(
+    state: State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let limit = params
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(30)
+        .min(100);
+    let records = state.trace_store.recent(limit);
+    Json(json!({ "traces": records, "count": records.len() }))
 }

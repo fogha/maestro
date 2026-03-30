@@ -1,4 +1,4 @@
-.PHONY: check test clippy fmt build clean all demo eval install smoke bench
+.PHONY: check test clippy fmt build clean all demo eval install smoke bench start stop restart
 
 # Default: run all checks
 all: fmt clippy test
@@ -74,6 +74,23 @@ smoke:
 # Run Criterion benchmarks
 bench:
 	cargo bench -p maestro-core
+
+# ── Daemon lifecycle ─────────────────────────────────────────────────────
+
+CONFIG ?= configs/maestro.example.toml
+
+# Start the daemon (fails cleanly if already running on the port)
+start:
+	maestrod --config $(CONFIG)
+
+# Kill any running maestrod instance
+stop:
+	@pkill maestrod 2>/dev/null && echo "✅ maestrod stopped" || echo "ℹ️  maestrod was not running"
+
+# Kill existing daemon then start fresh
+restart: stop
+	@sleep 0.3
+	maestrod --config $(CONFIG)
 
 # Full CI check
 ci: fmt-check clippy test check-unwraps

@@ -23,6 +23,10 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 parking_lot = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { version = "0.3", features = ["MTLDevice"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

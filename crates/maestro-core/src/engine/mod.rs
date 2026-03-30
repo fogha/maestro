@@ -25,6 +25,16 @@ pub struct AvailableModel {
 /// Pinned, `Send`-safe stream type used for all engine output.
 pub type BoxStream<T> = Pin<Box<dyn Stream<Item = T> + Send>>;
 
+/// Progress event emitted while pulling/downloading a model.
+#[derive(Debug, Clone, Serialize)]
+pub struct PullProgress {
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed: Option<u64>,
+}
+
 /// Feature flags reported by an engine backend.
 #[derive(Clone, Debug)]
 pub struct EngineCapabilities {
@@ -142,6 +152,24 @@ pub trait Engine: Send + Sync {
 
     /// Request the engine to unload a model from memory.
     fn unload_model(
+        &self,
+        _model: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async { Err("not supported by this engine".to_string()) })
+    }
+
+    /// Pull/download a model from the engine's registry.
+    /// Returns a stream of progress events (JSON lines).
+    fn pull_model(
+        &self,
+        _model: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>>
+    {
+        Box::pin(async { Err("not supported by this engine".to_string()) })
+    }
+
+    /// Delete a model from the engine.
+    fn delete_model(
         &self,
         _model: &str,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {

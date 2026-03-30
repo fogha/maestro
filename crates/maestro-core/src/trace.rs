@@ -16,6 +16,10 @@ pub enum ReasonCode {
     HeavyRequestRejected,
     ModelColdStart,
     ResidencyEviction,
+    /// Request was a Normal-priority and the GPU was saturated or under
+    /// memory pressure, so it was routed to the CPU engine instead of
+    /// queuing behind higher-priority GPU work.
+    CpuSpillover,
 }
 
 impl ReasonCode {
@@ -31,6 +35,7 @@ impl ReasonCode {
             Self::HeavyRequestRejected => "HEAVY_REQUEST_REJECTED",
             Self::ModelColdStart => "MODEL_COLD_START",
             Self::ResidencyEviction => "RESIDENCY_EVICTION",
+            Self::CpuSpillover => "CPU_SPILLOVER",
         }
     }
 }
@@ -111,6 +116,7 @@ pub struct TraceTiming {
 pub struct TraceRecord {
     pub trace_id: String,
     pub created_at: String,
+    pub model_name: String,
     pub request: RequestSummary,
     pub plan: ExecutionPlan,
     pub timings: TraceTiming,

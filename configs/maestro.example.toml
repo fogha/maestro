@@ -68,6 +68,66 @@ max_resident_models = 3                # max models loaded at once
 max_resident_mb = 8192                 # total VRAM/RAM budget for models (MB)
 idle_timeout_secs = 300                # unload models idle longer than this (5 min)
 
+# ── Resource Sandbox ─────────────────────────────────────────────────────
+#
+# Caps the inference engine's OS scheduling priority while a request is
+# active, keeping maestrod's HTTP server and the TUI responsive even when a
+# large model is running.  Works with any engine backend (llama.cpp, Ollama,
+# or future backends) — Maestro identifies the engine process by the port in
+# `engine.base_url`, regardless of what software is running there.
+#
+# engine_nice: nice(1) value applied to the engine process while at least one
+#   request is in flight.  Range 0 (no change) – 19 (near-idle).
+#   10 is a good default — the engine yields CPU to interactive processes
+#   without noticeably slowing generation.
+#
+# engine_nice_idle: nice value restored when all requests complete (0 = normal).
+#
+[sandbox]
+engine_nice      = 10
+engine_nice_idle = 0
+
+# ── Hardware-Aware Routing (optional) ────────────────────────────────────
+#
+# Maestro can automatically switch requests from a GPU engine to a CPU engine
+# when GPU memory pressure gets too high.  This lets the system handle a larger
+# total load: GPU handles fast inference, CPU absorbs the overflow.
+#
+# How it works:
+#   1. Tag the primary engine with  hardware = "gpu"
+#   2. Register a second engine instance (llama.cpp or a CPU-only backend)
+#      with  hardware = "cpu"
+#   3. Set  gpu_spill_threshold_mb  to your GPU's "danger zone" (e.g. 2 GB free)
+#   4. When  gpu_available_mb  reported by the resource monitor drops below the
+#      threshold, new requests are silently rerouted to the CPU engine.
+#      In-flight GPU requests are unaffected.
+#
+# The switch is transparent to clients — no API changes needed.
+# The dashboard's Live Requests table shows which backend handled each request.
+#
+# Example setup (uncomment and adjust):
+#
+# [engine]
+# kind     = "ollama"
+# base_url = "http://localhost:11434"
+# model    = "llama3.2:3b"
+# hardware = "gpu"                      ← mark primary as GPU
+#
+# [[engines]]
+# name     = "cpu_engine"
+# kind     = "ollama"
+# base_url = "http://localhost:11435"   ← second Ollama instance (CPU-only)
+# hardware = "cpu"
+#
+# [hardware_routing]
+# gpu_spill_threshold_mb = 2048         ← spill when GPU has < 2 GB free
+#
+# To start a CPU-only Ollama on macOS / Linux:
+#   OLLAMA_NUM_GPU=0 ollama serve --port 11435
+#
+# To start CPU-only llama.cpp server:
+#   ./llama-server -m model.gguf --n-gpu-layers 0 --port 11435
+
 # ── Multi-Engine Routing (optional) ─────────────────────────────────────
 #
 # Register additional engine backends and route specific models to them.

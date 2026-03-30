@@ -1,4 +1,6 @@
-use super::{AvailableModel, BoxStream, ChatRequest, Engine, EngineCapabilities, StreamEvent};
+use super::{
+    AvailableModel, BoxStream, ChatRequest, Engine, EngineCapabilities, PullProgress, StreamEvent,
+};
 use crate::model_store::LoadedModelInfo;
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -6,12 +8,63 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-/// Named engine entry in the registry.
+// ── Hardware tier ────────────────────────────────────────────────────────
+
+/// Compute backend classification for an engine instance.
+///
+/// Maestro uses this to implement automatic GPU→CPU spillover: when GPU
+/// memory pressure exceeds a configured threshold, requests are rerouted
+/// to the first registered `Cpu`-tier engine so GPU work keeps running
+/// without OOM-killing the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HardwareTier {
+    /// No hardware preference — used for the primary engine when no `hardware`
+    /// key is present in the config. Treated as GPU-capable for spillover logic.
+    #[default]
+    Any,
+    /// GPU-accelerated engine (Metal, CUDA, ROCm, …).
+    /// Subject to GPU-pressure spillover to a `Cpu` engine.
+    Gpu,
+    /// CPU-only engine. Receives requests when GPU memory is under pressure.
+    /// Slower but always available and doesn't compete for VRAM.
+    Cpu,
+}
+
+impl HardwareTier {
+    pub fn parse(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "gpu" => Self::Gpu,
+            "cpu" => Self::Cpu,
+            _ => Self::Any,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gpu => "gpu",
+            Self::Cpu => "cpu",
+            Self::Any => "any",
+        }
+    }
+}
+
+// ── Registry entry ───────────────────────────────────────────────────────
+
+/// Internal storage entry for a registered engine backend.
+struct RegistryEntry {
+    engine:   Arc<dyn Engine>,
+    hardware: HardwareTier,
+}
+
+/// Named engine entry exposed via public API (e.g. status endpoint).
 #[derive(Clone)]
 pub struct EngineEntry {
-    pub name: String,
-    pub engine: Arc<dyn Engine>,
+    pub name:     String,
+    pub engine:   Arc<dyn Engine>,
+    pub hardware: HardwareTier,
 }
+
+// ── Registry ─────────────────────────────────────────────────────────────
 
 /// Registry that holds multiple named engine backends and routes requests
 /// to the appropriate one based on model name.
@@ -19,33 +72,115 @@ pub struct EngineEntry {
 /// Implements the `Engine` trait itself so it can be used as a drop-in
 /// replacement for a single engine throughout the codebase.
 pub struct EngineRegistry {
-    engines: HashMap<String, Arc<dyn Engine>>,
-    model_routes: HashMap<String, String>,
+    entries:        HashMap<String, RegistryEntry>,
+    model_routes:   HashMap<String, String>,
     default_engine: String,
 }
 
 impl EngineRegistry {
     pub fn builder(default_engine: &str) -> RegistryBuilder {
         RegistryBuilder {
-            engines: HashMap::new(),
+            entries: HashMap::new(),
             model_routes: HashMap::new(),
             default_engine: default_engine.to_string(),
         }
     }
 
-    /// Resolve which engine handles a given model name.
+    // ── Resolution ───────────────────────────────────────────────────────
+
+    /// Resolve which engine handles a given model name (model-route only, no
+    /// hardware pressure considered).
     pub fn resolve(&self, model: &str) -> &Arc<dyn Engine> {
-        let engine_name = self.model_routes.get(model).unwrap_or(&self.default_engine);
-        self.engines.get(engine_name).unwrap_or_else(|| {
-            self.engines
-                .get(&self.default_engine)
-                .expect("default engine must exist")
-        })
+        let name = self.model_routes.get(model).unwrap_or(&self.default_engine);
+        self.entries
+            .get(name)
+            .or_else(|| self.entries.get(&self.default_engine))
+            .map(|e| &e.engine)
+            .expect("default engine must exist")
     }
+
+    /// Resolve the engine for a request using priority-aware hardware routing.
+    ///
+    /// ## Routing rules
+    ///
+    /// | Priority      | GPU available     | Result                            |
+    /// |---------------|-------------------|-----------------------------------|
+    /// | Critical/High | any               | always GPU — queues if busy       |
+    /// | Normal        | free + memory OK  | GPU (fast path)                   |
+    /// | Normal        | saturated OR low  | CPU engine (runs immediately)     |
+    ///
+    /// This ensures high-priority work always gets the fast path while
+    /// Normal-priority overflow runs in parallel on CPU instead of queuing,
+    /// giving the system higher total throughput under load.
+    ///
+    /// Returns `(engine, engine_name, did_spill)`.  `did_spill = true` means a
+    /// `CpuSpillover` reason code should be added to the request's trace.
+    pub fn resolve_for_hardware(
+        &self,
+        model: &str,
+        priority: crate::priority::PriorityTier,
+        gpu_available_mb: u64,
+        spill_threshold_mb: u64,
+        gpu_requests_inflight: u64,
+        gpu_max_active: usize,
+    ) -> (&Arc<dyn Engine>, &str, bool) {
+        let name = self.model_routes.get(model).unwrap_or(&self.default_engine);
+        let entry = self
+            .entries
+            .get(name)
+            .or_else(|| self.entries.get(&self.default_engine))
+            .expect("default engine must exist");
+
+        // Critical and High priority always stay on GPU — they queue rather
+        // than accept a slower CPU path.
+        let is_high_priority = matches!(
+            priority,
+            crate::priority::PriorityTier::Critical | crate::priority::PriorityTier::High
+        );
+        if is_high_priority || entry.hardware == HardwareTier::Cpu {
+            return (
+                &entry.engine,
+                self.model_routes.get(model).map(|s| s.as_str()).unwrap_or(&self.default_engine),
+                false,
+            );
+        }
+
+        // Normal priority: spill to CPU when GPU is saturated or under memory pressure.
+        let gpu_saturated  = gpu_max_active > 0 && gpu_requests_inflight >= gpu_max_active as u64;
+        let memory_low     = spill_threshold_mb > 0 && gpu_available_mb < spill_threshold_mb;
+        let should_spill   = gpu_saturated || memory_low;
+
+        if should_spill
+            && let Some((cpu_name, cpu_entry)) = self
+                .entries
+                .iter()
+                .find(|(n, e)| e.hardware == HardwareTier::Cpu && n.as_str() != name)
+        {
+            let reason = if memory_low { "GPU memory pressure" } else { "GPU saturated" };
+            info!(
+                model,
+                %priority,
+                gpu_available_mb,
+                gpu_requests_inflight,
+                cpu_engine = cpu_name.as_str(),
+                reason,
+                "Normal-priority request routed to CPU engine"
+            );
+            return (&cpu_entry.engine, cpu_name.as_str(), true);
+        }
+
+        (
+            &entry.engine,
+            self.model_routes.get(model).map(|s| s.as_str()).unwrap_or(&self.default_engine),
+            false,
+        )
+    }
+
+    // ── Accessors ────────────────────────────────────────────────────────
 
     /// Get an engine by its registered name.
     pub fn get(&self, engine_name: &str) -> Option<&Arc<dyn Engine>> {
-        self.engines.get(engine_name)
+        self.entries.get(engine_name).map(|e| &e.engine)
     }
 
     /// The name of the default engine.
@@ -55,24 +190,24 @@ impl EngineRegistry {
 
     /// All registered engine names and their capabilities.
     pub fn all_capabilities(&self) -> Vec<(String, EngineCapabilities)> {
-        self.engines
+        self.entries
             .iter()
-            .map(|(name, engine)| (name.clone(), engine.capabilities()))
+            .map(|(name, e)| (name.clone(), e.engine.capabilities()))
             .collect()
     }
 
     /// All registered engine names.
     pub fn engine_names(&self) -> Vec<&str> {
-        self.engines.keys().map(|s| s.as_str()).collect()
+        self.entries.keys().map(|s| s.as_str()).collect()
     }
 
     /// Number of registered engines.
     pub fn len(&self) -> usize {
-        self.engines.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.engines.is_empty()
+        self.entries.is_empty()
     }
 
     /// All routing rules as (model, engine_name) pairs.
@@ -82,13 +217,25 @@ impl EngineRegistry {
             .map(|(m, e)| (m.as_str(), e.as_str()))
             .collect()
     }
+
+    /// All engine entries with hardware tier info (for status / introspection).
+    pub fn all_entries(&self) -> Vec<EngineEntry> {
+        self.entries
+            .iter()
+            .map(|(name, e)| EngineEntry {
+                name:     name.clone(),
+                engine:   e.engine.clone(),
+                hardware: e.hardware,
+            })
+            .collect()
+    }
 }
 
 impl Engine for EngineRegistry {
     fn capabilities(&self) -> EngineCapabilities {
-        self.engines
+        self.entries
             .get(&self.default_engine)
-            .map(|e| e.capabilities())
+            .map(|e| e.engine.capabilities())
             .unwrap_or(EngineCapabilities {
                 streaming: false,
                 cooperative_cancel: false,
@@ -109,8 +256,8 @@ impl Engine for EngineRegistry {
     ) -> Pin<Box<dyn std::future::Future<Output = Vec<AvailableModel>> + Send + '_>> {
         Box::pin(async {
             let mut all = Vec::new();
-            for engine in self.engines.values() {
-                all.extend(engine.list_models().await);
+            for entry in self.entries.values() {
+                all.extend(entry.engine.list_models().await);
             }
             all.sort_by(|a, b| a.id.cmp(&b.id));
             all.dedup_by(|a, b| a.id == b.id);
@@ -123,10 +270,9 @@ impl Engine for EngineRegistry {
     ) -> Pin<Box<dyn std::future::Future<Output = Vec<LoadedModelInfo>> + Send + '_>> {
         Box::pin(async {
             let mut all = Vec::new();
-            for engine in self.engines.values() {
-                if engine.capabilities().reports_loaded_models {
-                    let models = engine.list_loaded_models().await;
-                    all.extend(models);
+            for entry in self.entries.values() {
+                if entry.engine.capabilities().reports_loaded_models {
+                    all.extend(entry.engine.list_loaded_models().await);
                 }
             }
             all
@@ -150,37 +296,68 @@ impl Engine for EngineRegistry {
         let model = model.to_string();
         Box::pin(async move { engine.unload_model(&model).await })
     }
+
+    fn pull_model(
+        &self,
+        model: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>>
+    {
+        let engine = self.resolve(model).clone();
+        let model = model.to_string();
+        Box::pin(async move { engine.pull_model(&model).await })
+    }
+
+    fn delete_model(
+        &self,
+        model: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        let engine = self.resolve(model).clone();
+        let model = model.to_string();
+        Box::pin(async move { engine.delete_model(&model).await })
+    }
 }
+
+// ── Builder ──────────────────────────────────────────────────────────────
 
 /// Builder for constructing an `EngineRegistry`.
 pub struct RegistryBuilder {
-    engines: HashMap<String, Arc<dyn Engine>>,
-    model_routes: HashMap<String, String>,
+    entries:        HashMap<String, RegistryEntry>,
+    model_routes:   HashMap<String, String>,
     default_engine: String,
 }
 
 impl RegistryBuilder {
-    pub fn register(mut self, name: &str, engine: Arc<dyn Engine>) -> Self {
-        info!(engine = name, "registered engine backend");
-        self.engines.insert(name.to_string(), engine);
+    /// Register an engine with an optional hardware tier.
+    pub fn register_with_hardware(
+        mut self,
+        name: &str,
+        engine: Arc<dyn Engine>,
+        hardware: HardwareTier,
+    ) -> Self {
+        info!(engine = name, hardware = hardware.as_str(), "registered engine backend");
+        self.entries.insert(name.to_string(), RegistryEntry { engine, hardware });
         self
+    }
+
+    /// Register an engine with `HardwareTier::Any` (backward-compatible).
+    pub fn register(self, name: &str, engine: Arc<dyn Engine>) -> Self {
+        self.register_with_hardware(name, engine, HardwareTier::Any)
     }
 
     pub fn route(mut self, model: &str, engine_name: &str) -> Self {
         info!(model, engine = engine_name, "added model route");
-        self.model_routes
-            .insert(model.to_string(), engine_name.to_string());
+        self.model_routes.insert(model.to_string(), engine_name.to_string());
         self
     }
 
     pub fn build(self) -> EngineRegistry {
         assert!(
-            self.engines.contains_key(&self.default_engine),
+            self.entries.contains_key(&self.default_engine),
             "default engine '{}' must be registered",
             self.default_engine
         );
         EngineRegistry {
-            engines: self.engines,
+            entries: self.entries,
             model_routes: self.model_routes,
             default_engine: self.default_engine,
         }

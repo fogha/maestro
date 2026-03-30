@@ -23,6 +23,7 @@ use maestro_core::engine::{
 use maestro_core::errors::{ErrorCode, MaestroError};
 use maestro_core::metrics::Metrics;
 use maestro_core::planner::PlannerInput;
+use maestro_core::resource::{PressureLevel, ResourceSnapshot};
 use maestro_core::priority::{self, PriorityTier};
 use maestro_core::trace::{
     CancelOutcome, ExecutionPlan, ReasonCode, RequestOutcome, RequestSummary, TraceRecord,
@@ -106,19 +107,19 @@ pub async fn chat_completions(
     let effective_max = req.effective_max_tokens();
 
     let snapshot = state.resource_snapshot.read().clone();
+
+    let model_name = resolve_model(&req, &state, &snapshot).await;
+
     let plan = state.planner.plan(
         &PlannerInput {
             prompt_chars: prompt.len(),
             requested_max_new_tokens: effective_max,
-            engine_preference: req.model.clone(),
-            model_state: {
-                let m = req.model.as_deref().unwrap_or(&state.config.engine.model);
-                Some(state.model_store.get_state(m))
-            },
+            engine_preference: Some(model_name.clone()),
+            model_state: Some(state.model_store.get_state(&model_name)),
         },
         &snapshot,
         &state.config.limits,
-        &state.config.engine.model,
+        &model_name,
     );
 
     let priority = headers
@@ -135,8 +136,7 @@ pub async fn chat_completions(
         .priority_dispatches_total
         .inc(priority.to_string().as_str());
 
-    let model_name = req.model.as_deref().unwrap_or(&state.config.engine.model);
-    let was_cold = state.model_store.is_cold(model_name);
+    let was_cold = state.model_store.is_cold(&model_name);
     if was_cold {
         plan.reason_codes.push(ReasonCode::ModelColdStart);
         state.metrics.model_cold_starts_total.inc();
@@ -149,21 +149,21 @@ pub async fn chat_completions(
             )
             .await;
 
-            state.model_store.set_warming(model_name);
+            state.model_store.set_warming(&model_name);
             info!(%trace_id, model=%model_name, "eager-loading cold model");
-            match state.engine.load_model(model_name).await {
+            match state.engine.load_model(&model_name).await {
                 Ok(()) => {
-                    state.model_store.set_hot(model_name, None);
+                    state.model_store.set_hot(&model_name, None);
                     info!(%trace_id, model=%model_name, "model warmed successfully");
                 }
                 Err(e) => {
                     warn!(%trace_id, model=%model_name, error=%e, "model warm failed, proceeding anyway");
-                    state.model_store.set_cold(model_name);
+                    state.model_store.set_cold(&model_name);
                 }
             }
         }
     }
-    state.model_store.touch(model_name);
+    state.model_store.touch(&model_name);
 
     if plan.mode == maestro_core::trace::ExecutionMode::Safe {
         state.metrics.safe_mode_activations_total.inc();
@@ -184,6 +184,7 @@ pub async fn chat_completions(
             RequestOutcome::Rejected,
             0,
             None,
+            &model_name,
         ));
         return error_response(
             ErrorCode::HeavyRequestRejected,
@@ -194,7 +195,7 @@ pub async fn chat_completions(
 
     // ── 3. Admit (priority queue + semaphore) ─────────────────────
 
-    let permit = match acquire_permit(&state, &req, &plan, priority, &trace_id, start).await {
+    let permit = match acquire_permit(&state, &req, &plan, priority, &trace_id, start, &model_name).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -212,10 +213,45 @@ pub async fn chat_completions(
         .request_overhead_ms
         .observe(start.elapsed().as_secs_f64() * 1000.0);
 
-    // ── 4. Stream (peek + retry + SSE) ──────────────────────────────
+    // ── 4. Hardware-aware engine selection ──────────────────────────
+    //
+    // Resolve the actual engine to use for this request.  Under normal
+    // conditions this is the configured primary engine (or a model-specific
+    // override).  When GPU memory falls below `hardware_routing.gpu_spill_threshold_mb`
+    // and a CPU-tier engine is registered, requests are automatically rerouted
+    // to the CPU engine so GPU work can still complete without OOM pressure.
 
-    let engine_caps = state.engine.capabilities();
+    let gpu_available_mb  = snapshot.gpu_available_mb.unwrap_or(u64::MAX);
+    let spill_threshold   = state.config.hardware_routing.gpu_spill_threshold_mb;
+    let gpu_inflight      = state.metrics.requests_inflight.get();
+    let gpu_max_active    = state.config.scheduler.max_active_streams;
+
+    let (active_engine, active_engine_name, did_cpu_spill) = state
+        .engine_registry
+        .resolve_for_hardware(
+            &model_name,
+            priority,
+            gpu_available_mb,
+            spill_threshold,
+            gpu_inflight,
+            gpu_max_active,
+        );
+    let active_engine = active_engine.clone();
+
+    // Reflect the actual engine used and note CPU spillover in the plan.
+    plan.selected_engine = active_engine_name.to_string();
+    if did_cpu_spill {
+        plan.reason_codes.push(ReasonCode::CpuSpillover);
+    }
+
+    // ── 5. Stream (peek + retry + SSE) ──────────────────────────────
+
+    let engine_caps = active_engine.capabilities();
     let cancel = CancellationToken::new();
+
+    // Lower the inference engine's CPU scheduling priority so the rest of the
+    // system (maestrod's HTTP server, TUI, terminal) stays responsive.
+    state.sandbox.throttle();
 
     let drop_guard = StreamDropGuard {
         trace_id: trace_id.clone(),
@@ -223,22 +259,24 @@ pub async fn chat_completions(
         metrics: state.metrics.clone(),
         priority_queue: state.priority_queue.clone(),
         model_store: state.model_store.clone(),
-        model_name: model_name.to_string(),
+        model_name: model_name.clone(),
         cooperative_cancel: engine_caps.cooperative_cancel,
+        sandbox: state.sandbox.clone(),
     };
 
     let messages = to_engine_messages(&req.messages);
     let sampling = req.sampling_params();
 
     let peek = match peek_engine_with_retry(
-        &state, &plan, &messages, &sampling, &cancel, &trace_id, &req, start, queued_ms,
+        &active_engine, &state, &plan, &messages, &sampling, &cancel, &trace_id, &req, start, queued_ms, &model_name,
     )
     .await
     {
         Ok(p) => p,
         Err(resp) => {
+            // `drop_guard` will call requests_inflight.dec() when it drops at return;
+            // dropping the permit here keeps semaphore capacity correctly accounted.
             drop(permit);
-            state.metrics.requests_inflight.dec();
             return resp;
         }
     };
@@ -266,6 +304,7 @@ pub async fn chat_completions(
         state.metrics.clone(),
         state.trace_store.clone(),
         start,
+        model_name.clone(),
     );
 
     // Capture permit + drop_guard in stream so they stay alive until stream ends
@@ -287,6 +326,12 @@ pub async fn chat_completions(
         model_state_str
             .parse()
             .expect("model state is valid header value"),
+    );
+    resp.headers_mut().insert(
+        "x-maestro-model",
+        model_name
+            .parse()
+            .expect("model name is valid header value"),
     );
 
     resp
@@ -343,6 +388,7 @@ async fn acquire_permit(
     priority: PriorityTier,
     trace_id: &str,
     start: Instant,
+    model_name: &str,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
     if let Ok(p) = state.semaphore.clone().try_acquire_owned() {
         return Ok(p);
@@ -371,6 +417,7 @@ async fn acquire_permit(
                 RequestOutcome::Rejected,
                 0,
                 None,
+                model_name,
             ));
 
             return Err(error_response(
@@ -402,6 +449,7 @@ async fn acquire_permit(
             RequestOutcome::Rejected,
             0,
             None,
+            model_name,
         ));
         return Err(error_response(
             ErrorCode::Internal,
@@ -431,6 +479,7 @@ async fn acquire_permit(
                 RequestOutcome::Rejected,
                 0,
                 None,
+                model_name,
             ));
             Err(error_response(
                 ErrorCode::Internal,
@@ -459,6 +508,7 @@ struct PeekResult {
 /// response, so we can return a clean JSON error instead of a partial stream.
 #[allow(clippy::too_many_arguments)]
 async fn peek_engine_with_retry(
+    engine: &Arc<dyn maestro_core::engine::Engine>,
     state: &AppState,
     plan: &ExecutionPlan,
     messages: &[ChatMessage],
@@ -468,19 +518,20 @@ async fn peek_engine_with_retry(
     req: &ChatCompletionsRequest,
     start: Instant,
     queued_ms: Option<u64>,
+    model_name: &str,
 ) -> Result<PeekResult, Response> {
     let mut attempt = 0;
     let mut extra_reasons: Vec<ReasonCode> = Vec::new();
 
     loop {
         let chat_req = ChatRequest {
-            model: plan.selected_engine.clone(),
+            model: model_name.to_string(),
             messages: messages.to_vec(),
             max_new_tokens: Some(plan.effective_max_new_tokens),
             sampling: sampling.clone(),
         };
 
-        let mut stream = state.engine.chat_stream(chat_req, cancel.clone());
+        let mut stream = engine.chat_stream(chat_req, cancel.clone());
         let first = stream.next().await;
 
         if let Some(StreamEvent::Error(ref e)) = first {
@@ -526,6 +577,7 @@ async fn peek_engine_with_retry(
                 RequestOutcome::Error,
                 0,
                 queued_ms,
+                model_name,
             ));
 
             return Err(error_response(final_code, &e.message, trace_id));
@@ -578,6 +630,7 @@ fn build_sse_stream(
     metrics: Arc<Metrics>,
     trace_store: Arc<maestro_core::trace::TraceStore>,
     start: Instant,
+    model_name: String,
 ) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
     let model = plan.selected_engine.clone();
     let rid = trace_id.clone();
@@ -625,6 +678,7 @@ fn build_sse_stream(
                 trace_store.insert(TraceRecord {
                     trace_id: trace_id.clone(),
                     created_at: chrono::Utc::now().to_rfc3339(),
+                    model_name: model_name.clone(),
                     request: RequestSummary {
                         prompt_chars,
                         requested_max_new_tokens: req_max_new_tokens,
@@ -771,6 +825,45 @@ fn attach_explainability_headers(
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
+/// Resolve which model to use for this request.
+///
+/// If the user specified a concrete model name, use it. If they said "auto"
+/// or left it blank, pick the best available model based on residency and
+/// current system pressure.
+async fn resolve_model(
+    req: &ChatCompletionsRequest,
+    state: &AppState,
+    snapshot: &ResourceSnapshot,
+) -> String {
+    let explicit = req.model.as_deref().unwrap_or("auto");
+
+    if explicit != "auto" {
+        return explicit.to_string();
+    }
+
+    let available: Vec<String> = state
+        .engine
+        .list_models()
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+
+    if available.is_empty() {
+        return state.config.engine.model.clone();
+    }
+
+    let pressure_is_high = matches!(
+        snapshot.pressure_level,
+        PressureLevel::Yellow | PressureLevel::Red
+    );
+
+    state
+        .model_store
+        .select_best_model(&available, pressure_is_high)
+        .unwrap_or_else(|| state.config.engine.model.clone())
+}
+
 /// Build a structured JSON error response with trace_id header.
 fn error_response(code: ErrorCode, message: &str, trace_id: &str) -> Response {
     let status =
@@ -807,6 +900,7 @@ fn build_trace(
     outcome: RequestOutcome,
     tokens_generated: u64,
     queued_ms: Option<u64>,
+    model_name: &str,
 ) -> TraceRecord {
     let prompt_chars = req
         .messages
@@ -817,6 +911,7 @@ fn build_trace(
     TraceRecord {
         trace_id: trace_id.to_string(),
         created_at: chrono::Utc::now().to_rfc3339(),
+        model_name: model_name.to_string(),
         request: RequestSummary {
             prompt_chars,
             requested_max_new_tokens: req.effective_max_tokens(),
@@ -845,6 +940,7 @@ struct StreamDropGuard {
     model_store: Arc<maestro_core::model_store::ModelStore>,
     model_name: String,
     cooperative_cancel: bool,
+    sandbox: crate::sandbox::ResourceSandbox,
 }
 
 impl Drop for StreamDropGuard {
@@ -865,6 +961,10 @@ impl Drop for StreamDropGuard {
         }
         self.model_store.release(&self.model_name);
         self.metrics.requests_inflight.dec();
+        // Restore engine CPU priority once no more requests are in flight.
+        if self.metrics.requests_inflight.get() == 0 {
+            self.sandbox.restore();
+        }
         self.priority_queue.dispatch_next();
     }
 }

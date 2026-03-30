@@ -133,6 +133,72 @@ impl Engine for OllamaEngine {
         })
     }
 
+    fn pull_model(
+        &self,
+        model: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<BoxStream<PullProgress>, String>> + Send + '_>,
+    > {
+        let model = model.to_string();
+        Box::pin(async move {
+            let url = format!("{}/api/pull", self.base_url);
+            let body = serde_json::json!({ "name": model, "stream": true });
+
+            let pull_client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(3600))
+                .build()
+                .map_err(|e| format!("client error: {e}"))?;
+
+            let resp = pull_client
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("pull request failed: {e}"))?;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("pull HTTP {status}: {text}"));
+            }
+
+            let byte_stream = resp.bytes_stream().map(|r| r.map_err(std::io::Error::other));
+            let reader = StreamReader::new(byte_stream);
+            let lines = FramedRead::new(reader, LinesCodec::new());
+
+            let progress_stream = lines.filter_map(|line_result| async move {
+                let line = line_result.ok()?;
+                if line.trim().is_empty() {
+                    return None;
+                }
+                let parsed: OllamaPullChunk = serde_json::from_str(&line).ok()?;
+                Some(PullProgress {
+                    status: parsed.status,
+                    total: parsed.total,
+                    completed: parsed.completed,
+                })
+            });
+
+            Ok(Box::pin(progress_stream) as BoxStream<PullProgress>)
+        })
+    }
+
+    fn delete_model(
+        &self,
+        model: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        let model = model.to_string();
+        Box::pin(async move {
+            let url = format!("{}/api/delete", self.base_url);
+            let body = serde_json::json!({ "name": model });
+            match self.client.delete(&url).json(&body).send().await {
+                Ok(r) if r.status().is_success() => Ok(()),
+                Ok(r) => Err(format!("delete HTTP {}", r.status())),
+                Err(e) => Err(format!("delete failed: {e}")),
+            }
+        })
+    }
+
     fn chat_stream(&self, req: ChatRequest, cancel: CancellationToken) -> BoxStream<StreamEvent> {
         let client = self.client.clone();
         let url = format!("{}/api/chat", self.base_url);
@@ -290,6 +356,15 @@ struct OllamaTagModel {
     name: String,
     #[serde(default)]
     size: u64,
+}
+
+#[derive(Deserialize, Debug)]
+struct OllamaPullChunk {
+    status: String,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    completed: Option<u64>,
 }
 
 #[derive(Deserialize, Debug)]

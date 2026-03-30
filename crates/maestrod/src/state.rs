@@ -1,5 +1,6 @@
 //! Shared application state threaded through all Axum handlers via `State<Arc<AppState>>`.
 
+use crate::sandbox::ResourceSandbox;
 use maestro_core::Config;
 use maestro_core::engine::Engine;
 use maestro_core::engine::registry::EngineRegistry;
@@ -30,4 +31,7 @@ pub struct AppState {
     pub model_store: Arc<ModelStore>,
     /// Periodically updated by the background `ResourceMonitor`.
     pub resource_snapshot: Arc<RwLock<ResourceSnapshot>>,
+    /// OS-level sandbox: lowers the inference engine's CPU scheduling
+    /// priority while a request is in flight.
+    pub sandbox: ResourceSandbox,
 }

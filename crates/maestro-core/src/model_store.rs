@@ -140,6 +140,10 @@ impl ModelStore {
 
     /// Mark a model as warming (load in progress).
     pub fn set_warming(&self, model: &str) {
+        // "auto" is a virtual routing key, not a real model name.
+        if model == "auto" {
+            return;
+        }
         let mut models = self.models.write();
         let entry = models
             .entry(model.to_string())
@@ -150,6 +154,9 @@ impl ModelStore {
 
     /// Mark a model as hot (loaded and ready).
     pub fn set_hot(&self, model: &str, size_bytes: Option<u64>) {
+        if model == "auto" {
+            return;
+        }
         let mut models = self.models.write();
         let entry = models
             .entry(model.to_string())
@@ -282,6 +289,9 @@ impl ModelStore {
         self.models
             .read()
             .values()
+            // "auto" is a virtual routing key that may be lurking in older stores;
+            // filter it so it never appears in the UI or API responses.
+            .filter(|e| e.name != "auto")
             .map(|e| ModelStatusEntry {
                 name: e.name.clone(),
                 state: e.state,
@@ -295,6 +305,52 @@ impl ModelStore {
     pub fn residency_config(&self) -> &ResidencyConfig {
         &self.config
     }
+
+    /// Pick the best available model for auto-routing.
+    ///
+    /// Scoring heuristic (higher is better):
+    ///   - Hot models are strongly preferred over cold ones (cold start is expensive).
+    ///   - Under high pressure, prefer smaller models.
+    ///   - Models with fewer active requests are preferred (load-balance).
+    ///   - Warming/cooling models are deprioritized.
+    ///
+    /// Returns `None` if the store is empty.
+    pub fn select_best_model(
+        &self,
+        available_names: &[String],
+        pressure_is_high: bool,
+    ) -> Option<String> {
+        let models = self.models.read();
+
+        let mut candidates: Vec<(&str, i64)> = available_names
+            .iter()
+            .map(|name| {
+                let mut score: i64 = 0;
+                if let Some(entry) = models.get(name.as_str()) {
+                    match entry.state {
+                        ModelState::Hot => score += 100,
+                        ModelState::Warming => score += 30,
+                        ModelState::Cooling => score += 10,
+                        ModelState::Cold => score += 0,
+                    }
+                    // Prefer models with fewer active requests
+                    score -= entry.active_requests as i64 * 15;
+
+                    if pressure_is_high
+                        && let Some(size) = entry.size_bytes
+                    {
+                        let gb = size / (1024 * 1024 * 1024);
+                        score -= gb as i64 * 10;
+                    }
+                }
+                // Cold/unknown models keep score=0
+                (name.as_str(), score)
+            })
+            .collect();
+
+        candidates.sort_by(|a, b| b.1.cmp(&a.1));
+        candidates.first().map(|(name, _)| name.to_string())
+    }
 }
 
 /// Serializable model status for the `/status` API.
@@ -302,8 +358,12 @@ impl ModelStore {
 pub struct ModelStatusEntry {
     pub name: String,
     pub state: ModelState,
+    /// Omitted when unknown so the TUI's `#[serde(default)]` on `u64` doesn't choke on `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
     pub active_requests: u32,
+    /// Omitted when unknown (cold models with no `last_used`) for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_secs: Option<u64>,
 }
 
@@ -444,5 +504,45 @@ mod tests {
         store.set_hot("a", Some(2 * 1024 * 1024 * 1024));
         store.set_hot("b", Some(1024 * 1024 * 1024));
         assert_eq!(store.resident_size_mb(), 3072);
+    }
+
+    #[test]
+    fn select_best_model_prefers_hot() {
+        let store = default_store();
+        store.set_hot("alpha", None);
+        // "beta" is cold (not in store)
+        let names = vec!["alpha".to_string(), "beta".to_string()];
+        let best = store.select_best_model(&names, false);
+        assert_eq!(best, Some("alpha".to_string()));
+    }
+
+    #[test]
+    fn select_best_model_load_balances() {
+        let store = default_store();
+        store.set_hot("a", None);
+        store.set_hot("b", None);
+        store.touch("a");
+        store.touch("a");
+        store.touch("a");
+        let names = vec!["a".to_string(), "b".to_string()];
+        let best = store.select_best_model(&names, false);
+        assert_eq!(best, Some("b".to_string()), "should prefer model with fewer active requests");
+    }
+
+    #[test]
+    fn select_best_model_prefers_small_under_pressure() {
+        let store = default_store();
+        store.set_hot("big", Some(8 * 1024 * 1024 * 1024));
+        store.set_hot("small", Some(1 * 1024 * 1024 * 1024));
+        let names = vec!["big".to_string(), "small".to_string()];
+        let best = store.select_best_model(&names, true);
+        assert_eq!(best, Some("small".to_string()), "should prefer smaller model under pressure");
+    }
+
+    #[test]
+    fn select_best_model_returns_none_on_empty() {
+        let store = default_store();
+        let best = store.select_best_model(&[], false);
+        assert_eq!(best, None);
     }
 }

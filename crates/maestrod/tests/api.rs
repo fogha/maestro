@@ -56,9 +56,12 @@ fn healthy_snapshot() -> ResourceSnapshot {
     ResourceSnapshot {
         captured_at: "2026-03-23T12:00:00Z".to_string(),
         mem_available_mb: 8000,
+        mem_total_mb: 16384,
         swap_used_mb: 0,
         swap_delta_mb: 0,
         pressure_level: maestro_core::resource::PressureLevel::Green,
+        native_pressure: None,
+        gpu_available_mb: None,
     }
 }
 
@@ -678,9 +681,12 @@ fn pressure_snapshot() -> ResourceSnapshot {
     ResourceSnapshot {
         captured_at: "2026-03-24T12:00:00Z".to_string(),
         mem_available_mb: 800,
+        mem_total_mb: 16384,
         swap_used_mb: 500,
         swap_delta_mb: 200,
         pressure_level: PressureLevel::Red,
+        native_pressure: None,
+        gpu_available_mb: None,
     }
 }
 

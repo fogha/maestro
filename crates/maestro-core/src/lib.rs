@@ -44,12 +44,18 @@ pub struct Config {
     /// Optional: model residency configuration.
     #[serde(default)]
     pub residency: Option<ResidencyTomlConfig>,
+    /// Optional: resource sandbox — cap the inference engine's CPU priority.
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
     /// Optional: additional engine backends beyond the primary `[engine]`.
     #[serde(default)]
     pub engines: Vec<ExtraEngineConfig>,
     /// Optional: model-to-engine routing rules.
     #[serde(default)]
     pub routing: Vec<RoutingRule>,
+    /// Optional: automatic GPU→CPU spillover thresholds.
+    #[serde(default)]
+    pub hardware_routing: HardwareRoutingConfig,
 }
 
 /// `[server]` — HTTP bind address.
@@ -68,6 +74,9 @@ pub struct EngineConfig {
     pub model: String,
     /// Per-request timeout for the engine HTTP call (default 30 000 ms).
     pub timeout_ms: Option<u64>,
+    /// Hardware tier: `"gpu"`, `"cpu"`, or `"any"` (default).
+    /// Used with `[hardware_routing]` to automatically spill to CPU under pressure.
+    pub hardware: Option<String>,
 }
 
 /// `[limits]` — request size and token-generation caps.
@@ -118,6 +127,18 @@ pub struct ExtraEngineConfig {
     pub kind: String,
     pub base_url: String,
     pub timeout_ms: Option<u64>,
+    /// Hardware tier: `"gpu"`, `"cpu"`, or `"any"` (default).
+    pub hardware: Option<String>,
+}
+
+/// `[hardware_routing]` — automatic GPU→CPU spillover under memory pressure.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct HardwareRoutingConfig {
+    /// When GPU memory available falls below this (MB), route new requests to
+    /// the first registered `cpu`-tier engine instead of the GPU engine.
+    /// Set to `0` (default) to disable hardware-aware routing entirely.
+    #[serde(default)]
+    pub gpu_spill_threshold_mb: u64,
 }
 
 /// `[[routing]]` — maps a model name to a specific engine.
@@ -125,6 +146,38 @@ pub struct ExtraEngineConfig {
 pub struct RoutingRule {
     pub model: String,
     pub engine: String,
+}
+
+/// `[sandbox]` — caps the inference engine's OS scheduling priority so the
+/// rest of the system remains responsive during heavy model inference.
+/// Engine-agnostic: the engine process is found by the port in `base_url`,
+/// so this works identically with llama.cpp, Ollama, or any future backend.
+#[derive(Debug, Deserialize, Clone)]
+pub struct SandboxConfig {
+    /// `nice` value applied to the engine process while at least one request
+    /// is in flight.  Range 0 (no change) – 19 (near-idle).
+    /// 10 is a good default: the engine yields CPU to interactive processes
+    /// (terminal, maestrod's HTTP server) without stalling generation.
+    #[serde(default = "SandboxConfig::default_engine_nice")]
+    pub engine_nice: i32,
+
+    /// Restore the engine's nice to this value when all requests complete.
+    /// Leave at 0 to return Ollama to normal priority between requests.
+    #[serde(default)]
+    pub engine_nice_idle: i32,
+}
+
+impl SandboxConfig {
+    fn default_engine_nice() -> i32 { 10 }
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            engine_nice:      Self::default_engine_nice(),
+            engine_nice_idle: 0,
+        }
+    }
 }
 
 impl Config {
