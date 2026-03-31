@@ -71,6 +71,9 @@ impl ResourceSandbox {
     /// Restore the engine's CPU scheduling priority.
     /// Call this when all in-flight requests have completed.
     pub fn restore(&self) {
+        if self.inner.nice_idle == 0 {
+            return;
+        }
         if let Some(pid) = self.resolve_pid() {
             set_nice(pid, self.inner.nice_idle);
             debug!(
@@ -193,16 +196,21 @@ fn linux_find_pid_by_port(port: u16) -> Option<u32> {
     None
 }
 
-/// Apply a `nice` value to `pid`.  Silently ignores EPERM — it is normal for
-/// the engine to run as a different OS user, in which case we simply can't
-/// renice it.
+/// Apply a `nice` value to `pid`.  Silently ignores permission errors — it is
+/// normal for the engine to run as a different OS user (e.g. Ollama as a
+/// system service), in which case we simply can't renice it.
+/// macOS returns EACCES (13); Linux returns EPERM (1); both are suppressed.
 fn set_nice(pid: u32, nice_value: i32) {
     #[cfg(unix)]
     {
         let ret = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice_value) };
         if ret != 0 {
             let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EPERM) {
+            let is_permission_err = matches!(
+                err.raw_os_error(),
+                Some(libc::EPERM) | Some(libc::EACCES)
+            );
+            if !is_permission_err {
                 warn!(pid, nice_value, ?err, "sandbox: setpriority failed");
             }
         }
